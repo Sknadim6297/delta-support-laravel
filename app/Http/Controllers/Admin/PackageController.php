@@ -434,7 +434,16 @@ class PackageController extends Controller
             }
         }
 
-        $data['wait_days'] = (int) config('deltasupport.package_income.wait_days', 10);
+        // Preserve authorized plan wait (chart plans use 9). Do not silently reset to legacy 10.
+        $existingWait = null;
+        if ($package !== null) {
+            $existingPlan = app(\App\Services\PackagePlanAdministration::class)->editingPlanVersion($package)
+                ?? $package->activePlanVersion;
+            if ($existingPlan !== null && $existingPlan->wait_days !== null) {
+                $existingWait = (int) $existingPlan->wait_days;
+            }
+        }
+        $data['wait_days'] = $existingWait ?? (int) config('deltasupport.package_income.wait_days', 10);
         $data['roi_start_rule'] = 'approval_plus_wait_days';
         $data['roi_end_rule'] = 'first_accrual_plus_duration_minus_one';
         $data['level_commission_eligible'] = (bool) ($package?->level_commission_eligible ?? $wantsRoi);

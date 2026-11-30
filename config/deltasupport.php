@@ -217,8 +217,15 @@ return [
             env('DELTASUPPORT_CLIENT_CHART_ACTIVATION_AUTHORIZED', false),
             FILTER_VALIDATE_BOOLEAN
         ),
+        /*
+        | Client-confirmed ROI wait for FUTURE purchases under chart plans only.
+        | Example: approved 1 Dec → first eligible ROI 10 Dec (approval + 9 days).
+        | Does not change package_income.wait_days (legacy 10) used by historical
+        | purchases without a plan/term wait snapshot.
+        */
+        'wait_days' => 9,
         'rounding_policy' => 'exact_cap_final_day',
-        'notes' => 'Proposed initial configuration only — not a permanent hardcoded restriction. Admin may publish other authorized prices/ROI/caps via Package Management. Accrual dailies: Silver 0.1111, Gold 0.2500, Premium 1.4286, VIP 3.3333, Diamond 17.5439. Display dailies remain marketing illustrations (0.11 / 0.25 / 1.43 / 3.33 / 17.54).',
+        'notes' => 'Proposed initial configuration only — not a permanent hardcoded restriction. Admin may publish other authorized prices/ROI/caps via Package Management. Wait days for chart plans: 9 (legacy global wait remains 10). Accrual dailies: Silver 0.1111, Gold 0.2500, Premium 1.4286, VIP 3.3333, Diamond 17.5439. Display dailies remain marketing illustrations (0.11 / 0.25 / 1.43 / 3.33 / 17.54).',
     ],
 
     /*

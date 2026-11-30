@@ -26,17 +26,21 @@ final class PackageExactReturn
      *   total_return_cap: string,
      *   roi_daily: string,
      *   final_day_amount: string,
-     *   rounding_policy: string
+     *   rounding_policy: string,
+     *   wait_days: int
      * }>
      */
     public static function clientChart(): array
     {
+        $waitDays = (int) config('deltasupport.client_chart_plan.wait_days', 9);
+
         return [
             [
                 'code' => 'DST-TOUR-001',
                 'name' => 'Silver',
                 'price' => '50.0000',
                 'days' => 900,
+                'wait_days' => $waitDays,
                 'display_daily' => '0.1100',
                 'display_monthly' => '3.3300',
                 'total_return_cap' => '100.0000',
@@ -49,6 +53,7 @@ final class PackageExactReturn
                 'name' => 'Gold',
                 'price' => '100.0000',
                 'days' => 800,
+                'wait_days' => $waitDays,
                 'display_daily' => '0.2500',
                 'display_monthly' => '7.5000',
                 'total_return_cap' => '200.0000',
@@ -61,6 +66,7 @@ final class PackageExactReturn
                 'name' => 'Premium',
                 'price' => '500.0000',
                 'days' => 700,
+                'wait_days' => $waitDays,
                 'display_daily' => '1.4300',
                 'display_monthly' => '42.8500',
                 'total_return_cap' => '1000.0000',
@@ -73,6 +79,7 @@ final class PackageExactReturn
                 'name' => 'VIP',
                 'price' => '1000.0000',
                 'days' => 600,
+                'wait_days' => $waitDays,
                 'display_daily' => '3.3300',
                 'display_monthly' => '100.0000',
                 'total_return_cap' => '2000.0000',
@@ -85,6 +92,7 @@ final class PackageExactReturn
                 'name' => 'Diamond',
                 'price' => '5000.0000',
                 'days' => 570,
+                'wait_days' => $waitDays,
                 'display_daily' => '17.5400',
                 'display_monthly' => '526.3100',
                 'total_return_cap' => '10000.0000',

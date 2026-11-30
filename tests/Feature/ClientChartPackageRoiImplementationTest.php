@@ -14,6 +14,8 @@ use App\Services\FinancialActivationGuard;
 use App\Services\FinancialBusinessDateLock;
 use App\Services\PackageIncomeAccrual;
 use App\Services\PackageIncomeDefinitionResolver;
+use App\Services\PackageIncomePolicy;
+use App\Services\PackageIncomeTermRecorder;
 use App\Services\PackageMissingRoiRemediationPreview;
 use App\Services\PackagePlanAdministration;
 use App\Services\PackagePurchaseRoiEntitlementAudit;
@@ -321,12 +323,114 @@ class ClientChartPackageRoiImplementationTest extends TestCase
             $this->assertTrue((bool) $plan->accrual_authority);
             $this->assertSame($chart['roi_daily'], bcadd((string) $plan->roi_daily, '0', 4));
             $this->assertSame($chart['days'], (int) $plan->roi_days);
+            $this->assertSame(9, (int) $plan->wait_days);
             $this->assertSame($chart['total_return_cap'], bcadd((string) $plan->total_return_cap, '0', 4));
             $this->assertSame(
                 $chart['display_monthly'],
                 PackageReturnDisplay::displayMonthly($plan->display_monthly, $plan->display_daily, $plan->roi_daily)
             );
         }
+        config(['deltasupport.client_chart_plan.activation_authorized' => false]);
+    }
+
+    public function test_chart_wait_is_nine_days_for_new_purchases_and_legacy_wait_stays_ten(): void
+    {
+        $this->assertSame(10, (int) config('deltasupport.package_income.wait_days'));
+        $this->assertSame(9, (int) config('deltasupport.client_chart_plan.wait_days'));
+        $this->assertFalse((bool) config('deltasupport.client_chart_plan.activation_authorized'));
+
+        $admin = User::factory()->create(['is_admin' => true]);
+        $this->member('STWAITNEW');
+        $this->member('STWAITHIST');
+
+        $package = Package::query()->create([
+            'code' => 'DST-TOUR-001',
+            'name' => 'SILVER PACKAGE',
+            'price_usd' => '50.0000',
+            'denomination' => 'USDT',
+            'package_type' => Package::TYPE_TOUR_ROI,
+            'roi_eligible' => true,
+            'auto_roi_enabled' => true,
+            'level_commission_eligible' => false,
+            'is_active' => true,
+            'income_source' => Package::INCOME_SOURCE_DATABASE,
+            'sort_order' => 1,
+        ]);
+
+        $chartPlan = PackagePlanVersion::query()->create([
+            'package_id' => $package->id,
+            'version_number' => 1,
+            'status' => PackagePlanVersion::STATUS_PUBLISHED,
+            'has_daily_roi' => true,
+            'roi_daily' => '0.1111',
+            'roi_days' => 900,
+            'wait_days' => 9,
+            'total_return_cap' => '100.0000',
+            'rounding_policy' => PackageExactReturn::POLICY_EXACT_CAP_FINAL_DAY,
+            'final_day_amount' => '0.1211',
+            'accrual_authority' => true,
+            'published_at' => now(),
+        ]);
+        $package->forceFill(['active_plan_version_id' => $chartPlan->id])->save();
+
+        $newPurchase = PackagePurchase::query()->create([
+            'reference' => 'PUR-WAIT-NEW',
+            'idempotency_key' => (string) Str::uuid(),
+            'member_id' => 'STWAITNEW',
+            'package_id' => $package->id,
+            'package_plan_version_id' => $chartPlan->id,
+            'package_code' => $package->code,
+            'package_name' => $package->name,
+            'package_type' => $package->package_type,
+            'price_usd' => '50.0000',
+            'denomination' => 'USDT',
+            'network' => 'TRC20',
+            'payment_reference' => 'TX-WAIT-NEW',
+            'status' => PackagePurchase::APPROVED,
+            'submitted_at' => '2026-12-01 10:00:00',
+            'reviewed_at' => '2026-12-01 10:00:00',
+            'funding_source' => PackagePurchase::FUNDING_EXTERNAL,
+        ]);
+
+        $term = app(PackageIncomeTermRecorder::class)->record($newPurchase->fresh());
+        $this->assertSame(9, (int) $term->wait_days);
+        $this->assertSame('2026-12-10', optional($term->first_accrual_date)?->toDateString() ?? (string) $term->first_accrual_date);
+
+        $policy = app(PackageIncomePolicy::class);
+        $this->assertSame('2026-12-10', $policy->firstAccrualDate($newPurchase->fresh())?->toDateString());
+
+        // Historical purchase without wait snapshot keeps legacy global wait of 10.
+        $historical = PackagePurchase::query()->create([
+            'reference' => 'PUR-WAIT-HIST',
+            'idempotency_key' => (string) Str::uuid(),
+            'member_id' => 'STWAITHIST',
+            'package_id' => $package->id,
+            'package_code' => $package->code,
+            'package_name' => $package->name,
+            'package_type' => $package->package_type,
+            'price_usd' => '50.0000',
+            'denomination' => 'USDT',
+            'network' => 'TRC20',
+            'payment_reference' => 'TX-WAIT-HIST',
+            'status' => PackagePurchase::APPROVED,
+            'submitted_at' => '2026-11-01 10:00:00',
+            'reviewed_at' => '2026-11-01 10:00:00',
+            'funding_source' => PackagePurchase::FUNDING_EXTERNAL,
+        ]);
+        PackageIncomeTerm::query()->create([
+            'package_purchase_id' => $historical->id,
+            'reference' => 'PIT-PUR-WAIT-HIST',
+            'income_eligible' => true,
+            'income_definition_source' => 'legacy_config',
+            'monthly_amount' => '0.1100',
+            'duration_months' => 900,
+            'first_accrual_rule' => 'approval_plus_wait_days',
+            'snapshotted_at' => now(),
+        ]);
+
+        $this->assertSame('2026-11-11', $policy->firstAccrualDate($historical->fresh())?->toDateString());
+        $this->assertSame(10, (int) config('deltasupport.package_income.wait_days'));
+        $this->assertNull(PackageIncomeTerm::query()->where('package_purchase_id', $historical->id)->value('wait_days'));
     }
 
     public function test_sixty_three_purchase_cohort_keeps_entitlements_after_chart_cutover(): void

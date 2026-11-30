@@ -84,6 +84,26 @@ class PackageIncomePolicy
 
     public function firstAccrualDate(PackagePurchase $purchase): ?CarbonImmutable
     {
+        // Prefer immutable purchase term snapshot (new approvals after chart cutover).
+        if (\Illuminate\Support\Facades\Schema::hasTable('package_income_terms')) {
+            $term = \App\Models\PackageIncomeTerm::query()
+                ->where('package_purchase_id', $purchase->id)
+                ->first();
+            if ($term !== null) {
+                if (\Illuminate\Support\Facades\Schema::hasColumn('package_income_terms', 'first_accrual_date')
+                    && $term->first_accrual_date !== null) {
+                    return CarbonImmutable::parse($term->first_accrual_date)
+                        ->timezone($this->businessTimezone())
+                        ->startOfDay();
+                }
+                if (\Illuminate\Support\Facades\Schema::hasColumn('package_income_terms', 'wait_days')
+                    && $term->wait_days !== null) {
+                    return $this->approvalDate($purchase)?->addDays((int) $term->wait_days);
+                }
+            }
+        }
+
+        // Linked plan version wait (chart plans use 9; legacy plans typically 10).
         $wait = (int) config('deltasupport.package_income.wait_days', 10);
         if ($purchase->package_plan_version_id) {
             $version = $purchase->planVersion;
@@ -93,6 +113,26 @@ class PackageIncomePolicy
         }
 
         return $this->approvalDate($purchase)?->addDays($wait);
+    }
+
+    public function businessTimezone(): string
+    {
+        return (string) config('deltasupport.package_income.timezone', 'Asia/Kolkata');
+    }
+
+    /**
+     * Wait days for a NEW approval snapshot. Prefers linked plan version, else legacy config (10).
+     */
+    public function waitDaysForNewApproval(PackagePurchase $purchase): int
+    {
+        if ($purchase->package_plan_version_id) {
+            $version = $purchase->planVersion;
+            if ($version && $version->wait_days !== null) {
+                return max(0, (int) $version->wait_days);
+            }
+        }
+
+        return max(0, (int) config('deltasupport.package_income.wait_days', 10));
     }
 
     public function lastAccrualDate(CarbonImmutable $first, int $days): ?CarbonImmutable

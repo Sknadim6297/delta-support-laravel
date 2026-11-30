@@ -243,7 +243,7 @@ class ClientChartPlanActivation
             'final_day_amount' => $chart['final_day_amount'],
             'display_daily' => $chart['display_daily'],
             'display_monthly' => $chart['display_monthly'],
-            'wait_days' => (int) config('deltasupport.package_income.wait_days', 10),
+            'wait_days' => (int) ($chart['wait_days'] ?? config('deltasupport.client_chart_plan.wait_days', 9)),
             'level_commission_eligible' => in_array($chart['code'], ['DST-ROI-002', 'DST-TOUR-003'], true),
             'label' => (string) config('deltasupport.client_chart_plan.version_code', 'client_chart_exact_return_v1'),
             'change_note' => $accrualAuthority

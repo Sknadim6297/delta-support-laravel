@@ -13,6 +13,7 @@ class PackageIncomeTermRecorder
     public function __construct(
         private readonly AssociateCommissionStructure $associate,
         private readonly PackageIncomeDefinitionResolver $resolver,
+        private readonly PackageIncomePolicy $policy,
     ) {
     }
 
@@ -84,12 +85,49 @@ class PackageIncomeTermRecorder
                 $payload = array_merge($payload, $this->exactReturnSnapshot($terms, $resolved));
             }
 
+            $payload = array_merge($payload, $this->waitSnapshot($locked, $terms));
+
             if (Schema::hasColumn('package_income_terms', 'associate_commission_version')) {
                 $payload = array_merge($payload, $this->associateSnapshot($locked, $terms));
             }
 
             return PackageIncomeTerm::query()->create($payload);
         });
+    }
+
+    /**
+     * Snapshot wait days + first accrual date for NEW approvals only.
+     * Historical empty terms are never upgraded (early return above).
+     *
+     * @param  array<string, mixed>  $terms
+     * @return array<string, mixed>
+     */
+    private function waitSnapshot(PackagePurchase $purchase, array $terms): array
+    {
+        $payload = [];
+        if (! Schema::hasColumn('package_income_terms', 'wait_days')
+            && ! Schema::hasColumn('package_income_terms', 'first_accrual_date')) {
+            return $payload;
+        }
+
+        $wait = array_key_exists('wait_days', $terms) && $terms['wait_days'] !== null && $terms['wait_days'] !== ''
+            ? max(0, (int) $terms['wait_days'])
+            : $this->policy->waitDaysForNewApproval($purchase);
+
+        if (Schema::hasColumn('package_income_terms', 'wait_days')) {
+            $payload['wait_days'] = $wait;
+        }
+
+        if (Schema::hasColumn('package_income_terms', 'first_accrual_date')) {
+            if (array_key_exists('first_accrual_date', $terms) && $terms['first_accrual_date']) {
+                $payload['first_accrual_date'] = (string) $terms['first_accrual_date'];
+            } else {
+                $approval = $this->policy->approvalDate($purchase);
+                $payload['first_accrual_date'] = $approval?->addDays($wait)->toDateString();
+            }
+        }
+
+        return $payload;
     }
 
     /**
