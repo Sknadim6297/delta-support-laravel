@@ -296,44 +296,36 @@ class FinancialActivationGuard
             if ((int) $roi->level_commission_eligible !== 1) {
                 $issues[] = 'DST-ROI-002 level_commission_eligible must be 1.';
             }
-            if (bccomp((string) $roi->price_usd, '100.0000', 4) !== 0) {
-                $issues[] = 'DST-ROI-002 price must be 100.0000 (found '.(string) $roi->price_usd.').';
+            if (! $this->isPositiveUsdtPrice((string) $roi->price_usd)) {
+                $issues[] = 'DST-ROI-002 catalog price must be a positive USDT amount with up to 4 decimals (found '.(string) $roi->price_usd.').';
             }
-        }
-
-        $definition = config('deltasupport.package_income.packages.DST-ROI-002');
-        if (! is_array($definition)) {
-            $issues[] = 'config deltasupport.package_income.packages.DST-ROI-002 is missing. Deploy the production package income map.';
-        } else {
-            if (bccomp((string) ($definition['roi_daily'] ?? '0'), '0.2500', 4) !== 0) {
-                $issues[] = 'DST-ROI-002 config roi_daily must be 0.2500.';
-            }
-            if ((int) ($definition['roi_days'] ?? 0) !== 800) {
-                $issues[] = 'DST-ROI-002 config roi_days must be 800.';
-            }
-            if (bccomp((string) ($definition['commission_pool'] ?? '0'), '0.2400', 4) !== 0) {
-                $issues[] = 'DST-ROI-002 config commission_pool must be 0.2400.';
-            }
-            if ((int) ($definition['commission_days'] ?? 0) !== 400) {
-                $issues[] = 'DST-ROI-002 config commission_days must be 400.';
-            }
-        }
-
-        $tourDefinition = config('deltasupport.package_income.packages.DST-TOUR-003');
-        if (! is_array($tourDefinition)) {
-            $issues[] = 'config deltasupport.package_income.packages.DST-TOUR-003 is missing. Deploy the premium tour income map.';
-        } else {
-            if (bccomp((string) ($tourDefinition['roi_daily'] ?? '0'), '2.5000', 4) !== 0) {
-                $issues[] = 'DST-TOUR-003 config roi_daily must be 2.5000.';
-            }
-            if ((int) ($tourDefinition['roi_days'] ?? 0) !== 1000) {
-                $issues[] = 'DST-TOUR-003 config roi_days must be 1000.';
-            }
-            if (bccomp((string) ($tourDefinition['commission_pool'] ?? '0'), '2.4000', 4) !== 0) {
-                $issues[] = 'DST-TOUR-003 config commission_pool must be 2.4000.';
-            }
-            if ((int) ($tourDefinition['commission_days'] ?? 0) !== 400) {
-                $issues[] = 'DST-TOUR-003 config commission_days must be 400.';
+            $roiIncomeSource = (string) ($roi->income_source ?? Package::INCOME_SOURCE_LEGACY);
+            $definition = config('deltasupport.package_income.packages.DST-ROI-002');
+            if ($roiIncomeSource === Package::INCOME_SOURCE_LEGACY) {
+                if (! is_array($definition)) {
+                    $issues[] = 'config deltasupport.package_income.packages.DST-ROI-002 is missing. Deploy the production package income map.';
+                } else {
+                    if (bccomp((string) ($definition['roi_daily'] ?? '0'), '0.2500', 4) !== 0) {
+                        $issues[] = 'While income_source=legacy_config, DST-ROI-002 config roi_daily must remain 0.2500 for historical purchases.';
+                    }
+                    if ((int) ($definition['roi_days'] ?? 0) !== 800) {
+                        $issues[] = 'While income_source=legacy_config, DST-ROI-002 config roi_days must remain 800 for historical purchases.';
+                    }
+                    if (bccomp((string) ($definition['commission_pool'] ?? '0'), '0.2400', 4) !== 0) {
+                        $issues[] = 'While income_source=legacy_config, DST-ROI-002 config commission_pool must remain 0.2400.';
+                    }
+                    if ((int) ($definition['commission_days'] ?? 0) !== 400) {
+                        $issues[] = 'While income_source=legacy_config, DST-ROI-002 config commission_days must remain 400.';
+                    }
+                }
+            } else {
+                $issues = array_merge($issues, $this->authorizedDatabasePlanIssues('DST-ROI-002', $roi));
+                // Keep legacy map present so historical no-term Gold purchases still resolve.
+                if (! is_array($definition)
+                    || bccomp((string) ($definition['roi_daily'] ?? '0'), '0.2500', 4) !== 0
+                    || (int) ($definition['roi_days'] ?? 0) !== 800) {
+                    $issues[] = 'Keep deltasupport.package_income.packages.DST-ROI-002 at 0.2500×800 for historical Gold purchases even after database cutover.';
+                }
             }
         }
 
@@ -341,8 +333,9 @@ class FinancialActivationGuard
         if ($tour === null) {
             $issues[] = 'Production package DST-TOUR-003 is missing.';
         } else {
-            if ((string) $tour->package_type !== Package::TYPE_PREMIUM) {
-                $issues[] = 'DST-TOUR-003 package_type must be '.Package::TYPE_PREMIUM.'.';
+            $allowedTypes = [Package::TYPE_PREMIUM, Package::TYPE_TOUR_ROI];
+            if (! in_array((string) $tour->package_type, $allowedTypes, true)) {
+                $issues[] = 'DST-TOUR-003 package_type must be tour_roi or premium_tour_roi (found '.(string) $tour->package_type.').';
             }
             if ((int) $tour->roi_eligible !== 1) {
                 $issues[] = 'DST-TOUR-003 roi_eligible must be 1.';
@@ -350,8 +343,39 @@ class FinancialActivationGuard
             if ((int) $tour->level_commission_eligible !== 1) {
                 $issues[] = 'DST-TOUR-003 level_commission_eligible must be 1.';
             }
-            if (bccomp((string) $tour->price_usd, '1000.0000', 4) !== 0) {
-                $issues[] = 'DST-TOUR-003 price must be 1000.0000 (found '.(string) $tour->price_usd.').';
+            // Catalog price is Admin-configured (versioned package row). Do not hardcode 500 or 1000.
+            if (! $this->isPositiveUsdtPrice((string) $tour->price_usd)) {
+                $issues[] = 'DST-TOUR-003 catalog price must be a positive USDT amount with up to 4 decimals (found '.(string) $tour->price_usd.').';
+            }
+
+            $incomeSource = (string) ($tour->income_source ?? Package::INCOME_SOURCE_LEGACY);
+            $tourDefinition = config('deltasupport.package_income.packages.DST-TOUR-003');
+            if ($incomeSource === Package::INCOME_SOURCE_LEGACY) {
+                // Legacy map must remain intact for historical Premium entitlements (2.5000 × 1000).
+                if (! is_array($tourDefinition)) {
+                    $issues[] = 'config deltasupport.package_income.packages.DST-TOUR-003 is missing. Historical Premium ROI requires the legacy income map.';
+                } else {
+                    if (bccomp((string) ($tourDefinition['roi_daily'] ?? '0'), '2.5000', 4) !== 0) {
+                        $issues[] = 'While income_source=legacy_config, DST-TOUR-003 config roi_daily must remain 2.5000 for historical purchases.';
+                    }
+                    if ((int) ($tourDefinition['roi_days'] ?? 0) !== 1000) {
+                        $issues[] = 'While income_source=legacy_config, DST-TOUR-003 config roi_days must remain 1000 for historical purchases.';
+                    }
+                    if (bccomp((string) ($tourDefinition['commission_pool'] ?? '0'), '2.4000', 4) !== 0) {
+                        $issues[] = 'While income_source=legacy_config, DST-TOUR-003 config commission_pool must remain 2.4000.';
+                    }
+                    if ((int) ($tourDefinition['commission_days'] ?? 0) !== 400) {
+                        $issues[] = 'While income_source=legacy_config, DST-TOUR-003 config commission_days must remain 400.';
+                    }
+                }
+            } else {
+                $issues = array_merge($issues, $this->authorizedDatabasePlanIssues('DST-TOUR-003', $tour));
+                // Keep legacy config map present (not necessarily active) so historical no-term Premium purchases still resolve.
+                if (! is_array($tourDefinition)
+                    || bccomp((string) ($tourDefinition['roi_daily'] ?? '0'), '2.5000', 4) !== 0
+                    || (int) ($tourDefinition['roi_days'] ?? 0) !== 1000) {
+                    $issues[] = 'Keep deltasupport.package_income.packages.DST-TOUR-003 at 2.5000×1000 for historical Premium purchases even after database cutover.';
+                }
             }
         }
 
@@ -379,5 +403,52 @@ class FinancialActivationGuard
         }
 
         return false;
+    }
+
+    private function isPositiveUsdtPrice(string $price): bool
+    {
+        return (bool) preg_match('/^\d{1,12}(\.\d{1,4})?$/', $price)
+            && bccomp($price, '0', 4) > 0;
+    }
+
+    /**
+     * Validate authorized versioned plan configuration (not a hardcoded chart price).
+     *
+     * @return list<string>
+     */
+    private function authorizedDatabasePlanIssues(string $code, object $package): array
+    {
+        $issues = [];
+        $activeId = $package->active_plan_version_id ?? null;
+        $version = $activeId
+            ? DB::table('package_plan_versions')->where('id', $activeId)->where('package_id', $package->id)->first()
+            : null;
+        if ($version === null
+            || (int) ($version->accrual_authority ?? 0) !== 1
+            || (int) ($version->has_daily_roi ?? 0) !== 1
+            || $version->roi_daily === null
+            || bccomp((string) $version->roi_daily, '0', 4) <= 0
+            || (int) ($version->roi_days ?? 0) < 1) {
+            $issues[] = $code.' income_source=database requires an authorized active plan version with Daily ROI and duration.';
+
+            return $issues;
+        }
+
+        $policy = (string) ($version->rounding_policy ?? '');
+        if ($policy === \App\Support\PackageExactReturn::POLICY_EXACT_CAP_FINAL_DAY) {
+            $cap = $version->total_return_cap ?? null;
+            $final = $version->final_day_amount ?? null;
+            if ($cap === null || $final === null
+                || ! \App\Support\PackageExactReturn::cumulativeMatchesCap(
+                    (string) $version->roi_daily,
+                    (string) $final,
+                    (int) $version->roi_days,
+                    (string) $cap
+                )) {
+                $issues[] = $code.' authorized exact-return plan must keep (days−1)×daily + final-day = total_return_cap.';
+            }
+        }
+
+        return $issues;
     }
 };

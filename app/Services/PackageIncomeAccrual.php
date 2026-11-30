@@ -622,15 +622,29 @@ class PackageIncomeAccrual
                 if ($count >= $definition['roi_days'] && $existingForDate === null) {
                     $skipped[] = $purchase->reference.' has already reached its ROI duration.';
                 } else {
-                    $roi[] = [
-                        'purchase_id' => (string) $purchase->id,
-                        'reference' => 'PROI-'.$purchase->id.'-'.$date->format('Ymd'),
-                        'member_id' => $purchase->member_id,
-                        'package_code' => $purchase->package_code,
-                        'package_name' => $purchase->package_name,
-                        'business_date' => $date->toDateString(),
-                        'amount' => $definition['roi_daily'],
-                    ];
+                    $creditedSum = (string) (PackageRoiAccrual::query()
+                        ->where('package_purchase_id', $purchase->id)
+                        ->where('status', 'accrued')
+                        ->sum('amount') ?? '0');
+                    $amount = \App\Support\PackageExactReturn::amountForBusinessDate(
+                        $definition,
+                        $date,
+                        $originalFirst,
+                        bcadd($creditedSum, '0', 4)
+                    );
+                    if (bccomp($amount, '0', 4) <= 0) {
+                        $skipped[] = $purchase->reference.' has already reached its ROI return cap.';
+                    } else {
+                        $roi[] = [
+                            'purchase_id' => (string) $purchase->id,
+                            'reference' => 'PROI-'.$purchase->id.'-'.$date->format('Ymd'),
+                            'member_id' => $purchase->member_id,
+                            'package_code' => $purchase->package_code,
+                            'package_name' => $purchase->package_name,
+                            'business_date' => $date->toDateString(),
+                            'amount' => $amount,
+                        ];
+                    }
                 }
             }
         } elseif ($this->policy->roiEligible($purchase, $package)

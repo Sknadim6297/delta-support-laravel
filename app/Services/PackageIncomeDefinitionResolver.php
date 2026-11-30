@@ -245,7 +245,19 @@ class PackageIncomeDefinitionResolver
     }
 
     /**
-     * @return array{roi_daily: string, roi_days: int, commission_pool: ?string, commission_days: ?int, source: string, package_plan_version_id: ?int}|null
+     * @return array{
+     *   roi_daily: string,
+     *   roi_days: int,
+     *   commission_pool: ?string,
+     *   commission_days: ?int,
+     *   total_return_cap: ?string,
+     *   rounding_policy: ?string,
+     *   final_day_amount: ?string,
+     *   display_daily: ?string,
+     *   display_monthly: ?string,
+     *   source: string,
+     *   package_plan_version_id: ?int
+     * }|null
      */
     private function definitionFromIncomeTerm(PackageIncomeTerm $term): ?array
     {
@@ -260,13 +272,28 @@ class PackageIncomeDefinitionResolver
                 ? null
                 : bcadd((string) $term->commission_base, '0', 4),
             'commission_days' => null,
+            'total_return_cap' => $term->total_return_cap === null ? null : bcadd((string) $term->total_return_cap, '0', 4),
+            'rounding_policy' => $term->rounding_policy,
+            'final_day_amount' => $term->final_day_amount === null ? null : bcadd((string) $term->final_day_amount, '0', 4),
+            'display_daily' => $term->display_daily === null ? null : bcadd((string) $term->display_daily, '0', 4),
+            'display_monthly' => $term->display_monthly === null ? null : bcadd((string) $term->display_monthly, '0', 4),
             'source' => self::SOURCE_SNAPSHOT,
             'package_plan_version_id' => $term->package_plan_version_id ? (int) $term->package_plan_version_id : null,
         ];
     }
 
     /**
-     * @return array{roi_daily: string, roi_days: int, commission_pool: ?string, commission_days: ?int}|null
+     * @return array{
+     *   roi_daily: string,
+     *   roi_days: int,
+     *   commission_pool: ?string,
+     *   commission_days: ?int,
+     *   total_return_cap: ?string,
+     *   rounding_policy: ?string,
+     *   final_day_amount: ?string,
+     *   display_daily: ?string,
+     *   display_monthly: ?string
+     * }|null
      */
     private function legacyConfig(string $packageCode): ?array
     {
@@ -284,6 +311,12 @@ class PackageIncomeDefinitionResolver
             'commission_days' => array_key_exists('commission_days', $rules) && $rules['commission_days'] !== null
                 ? (int) $rules['commission_days']
                 : null,
+            // Historical legacy Gold/Premium: fixed daily × days (no exact-cap final-day policy).
+            'total_return_cap' => null,
+            'rounding_policy' => \App\Support\PackageExactReturn::POLICY_FIXED_DAILY,
+            'final_day_amount' => null,
+            'display_daily' => null,
+            'display_monthly' => null,
         ];
     }
 }

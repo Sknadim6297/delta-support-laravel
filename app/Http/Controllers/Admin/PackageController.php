@@ -347,6 +347,14 @@ class PackageController extends Controller
         $data = $request->validate([
             'roi_daily' => ['nullable', 'regex:/^\d{1,12}(\.\d{1,4})?$/'],
             'roi_days' => ['nullable', 'integer', 'min:1', 'max:100000'],
+            'total_return_cap' => ['nullable', 'regex:/^\d{1,12}(\.\d{1,4})?$/'],
+            'rounding_policy' => ['nullable', Rule::in([
+                \App\Support\PackageExactReturn::POLICY_FIXED_DAILY,
+                \App\Support\PackageExactReturn::POLICY_EXACT_CAP_FINAL_DAY,
+            ])],
+            'final_day_amount' => ['nullable', 'regex:/^\d{1,12}(\.\d{1,4})?$/'],
+            'display_daily' => ['nullable', 'regex:/^\d{1,12}(\.\d{1,4})?$/'],
+            'display_monthly' => ['nullable', 'regex:/^\d{1,12}(\.\d{1,4})?$/'],
             'tour_nights' => ['nullable', 'integer', 'min:0', 'max:365'],
             'tour_days' => ['nullable', 'integer', 'min:0', 'max:365'],
             'tour_adults' => ['nullable', 'integer', 'min:0', 'max:50'],
@@ -396,9 +404,28 @@ class PackageController extends Controller
                 // Persist the exact validated decimal Admin typed (normalized to 4 dp via BCMath later).
                 $data['roi_daily'] = $rawDaily;
                 $data['roi_days'] = (int) $rawDays;
+                $data['rounding_policy'] = (string) ($request->input('rounding_policy')
+                    ?: \App\Support\PackageExactReturn::POLICY_FIXED_DAILY);
+                $data['total_return_cap'] = filled($request->input('total_return_cap'))
+                    ? trim((string) $request->input('total_return_cap'))
+                    : null;
+                $data['final_day_amount'] = filled($request->input('final_day_amount'))
+                    ? trim((string) $request->input('final_day_amount'))
+                    : null;
+                $data['display_daily'] = filled($request->input('display_daily'))
+                    ? trim((string) $request->input('display_daily'))
+                    : null;
+                $data['display_monthly'] = filled($request->input('display_monthly'))
+                    ? trim((string) $request->input('display_monthly'))
+                    : null;
             } else {
                 $data['roi_daily'] = null;
                 $data['roi_days'] = null;
+                $data['rounding_policy'] = null;
+                $data['total_return_cap'] = null;
+                $data['final_day_amount'] = null;
+                $data['display_daily'] = null;
+                $data['display_monthly'] = null;
                 if ($rawDaily !== '' || ($rawDays !== null && $rawDays !== '')) {
                     throw ValidationException::withMessages([
                         'roi_daily' => 'Enter both Daily ROI (USDT) and ROI duration (days), or leave both blank.',

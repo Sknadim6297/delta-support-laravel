@@ -45,8 +45,29 @@
                     <td class="ds-money">{{ \App\Support\MoneyDisplay::format($package->price_usd, $package->denomination) }}</td>
                     <td><x-ui.badge :tone="$package->roi_eligible ? 'success' : 'muted'">{{ $package->roi_eligible ? 'Eligible' : 'Not eligible' }}</x-ui.badge></td>
                     <td><x-ui.badge :tone="$package->level_commission_eligible ? 'success' : 'muted'">{{ $package->level_commission_eligible ? 'Eligible' : 'Not eligible' }}</x-ui.badge></td>
-                    <td class="ds-money">{{ $rule ? $rule['roi_daily'].' USDT' : 'Not configured' }}</td>
-                    <td>{{ $rule ? $rule['roi_days'] : 'Not configured' }}</td>
+                    <td class="ds-money">
+                        @if ($rule)
+                            {{ $rule['roi_daily'] }} USDT accrual
+                            @if (!empty($rule['display_daily']))
+                                <div>Display {{ $rule['display_daily'] }} USDT</div>
+                            @endif
+                        @else
+                            Not configured
+                        @endif
+                    </td>
+                    <td>
+                        @if ($rule)
+                            {{ $rule['roi_days'] }} days
+                            @if (!empty($rule['total_return_cap']))
+                                <div>Cap {{ $rule['total_return_cap'] }} USDT</div>
+                            @endif
+                            @if (!empty($rule['rounding_policy']))
+                                <div>{{ $rule['rounding_policy'] }}</div>
+                            @endif
+                        @else
+                            Not configured
+                        @endif
+                    </td>
                     <td class="ds-money">{{ $rule && $rule['commission_pool'] !== null ? $rule['commission_pool'].' USDT' : 'Legacy commission Not configured' }}</td>
                     <td>{{ $rule && $rule['commission_days'] ? $rule['commission_days'] : 'Legacy commission Not configured' }}</td>
                     <td class="ds-money">

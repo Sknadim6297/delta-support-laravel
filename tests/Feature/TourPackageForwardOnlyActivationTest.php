@@ -163,7 +163,7 @@ class TourPackageForwardOnlyActivationTest extends TestCase
         ])->assertSuccessful()->expectsOutputToContain('Activated');
 
         $this->assertTrue((bool) Package::query()->where('code', 'DST-TOUR-003')->value('roi_eligible'));
-        $this->assertSame(Package::TYPE_PREMIUM, Package::query()->where('code', 'DST-TOUR-003')->value('package_type'));
+        $this->assertSame(Package::TYPE_TOUR_ROI, Package::query()->where('code', 'DST-TOUR-003')->value('package_type'));
         $this->assertSame('2026-11-14', PackageIncomeActivation::query()->value('activation_business_date')->toDateString());
 
         $this->artisan('financial:activate-tour-income', [

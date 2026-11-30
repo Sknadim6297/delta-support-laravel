@@ -88,7 +88,7 @@ class FinancialRuntimeSafetyTest extends TestCase
         $dateLock = app(FinancialBusinessDateLock::class);
         $locks = $dateLock->acquireForExecution('2026-12-10');
         $this->assertIsArray($locks);
-        $this->assertCount(2, $locks);
+        $this->assertCount(3, $locks);
         try {
             $dateLock->refreshOwned($locks);
             $this->assertTrue(true);

@@ -9,6 +9,11 @@
     $tourOnly = old('package_type', $package->package_type) === \App\Models\Package::TYPE_TOUR;
     $roiDaily = old('roi_daily', $plan->roi_daily ?? $displayRoi['daily'] ?? '');
     $roiDays = old('roi_days', $plan->roi_days ?? $displayRoi['days'] ?? '');
+    $totalReturnCap = old('total_return_cap', $plan->total_return_cap ?? '');
+    $roundingPolicy = old('rounding_policy', $plan->rounding_policy ?? \App\Support\PackageExactReturn::POLICY_FIXED_DAILY);
+    $finalDayAmount = old('final_day_amount', $plan->final_day_amount ?? '');
+    $displayDaily = old('display_daily', $plan->display_daily ?? '');
+    $displayMonthly = old('display_monthly', $plan->display_monthly ?? '');
     $autoRoi = $autoRoiStatus ?? null;
 @endphp
 <div class="ds-catalog ds-package-admin">
@@ -157,7 +162,7 @@
             <p class="ds-pkg-hint">Saving updates the catalog for future purchases only. Existing approved purchases keep their original validity snapshot. Expiry rules are not enforced yet.</p>
         </x-ui.card>
 
-        <x-ui.card title="Returns" subtitle="Daily ROI in USDT. Monthly and total returns calculate automatically.">
+        <x-ui.card title="Returns" subtitle="Accrual daily ROI, optional exact-return cap, and marketing display figures. Saving never credits wallets.">
             @if ($tourOnly || ($package->package_type === \App\Models\Package::TYPE_TOUR && ! old('package_type')))
                 <x-ui.alert type="info">Tour Only packages have no Daily ROI. Auto ROI stays OFF.</x-ui.alert>
             @endif
@@ -171,19 +176,42 @@
                     <input id="total_months" value="" readonly placeholder="Auto calculated">
                 </label>
                 <label class="ds-pkg-field">
-                    <span>PER DAY RETURN (USDT)</span>
-                    <input name="roi_daily" id="roi_daily" value="{{ $roiDaily }}" inputmode="decimal" autocomplete="off" placeholder="Enter daily ROI">
+                    <span>PER DAY RETURN (accrual USDT)</span>
+                    <input name="roi_daily" id="roi_daily" value="{{ $roiDaily }}" inputmode="decimal" autocomplete="off" placeholder="Accrual daily amount">
                 </label>
                 <label class="ds-pkg-field">
-                    <span>MONTHLY RETURN (USDT)</span>
-                    <input id="monthly_return" value="" readonly placeholder="Daily × 30">
+                    <span>DISPLAY DAILY (illustration)</span>
+                    <input name="display_daily" id="display_daily" value="{{ $displayDaily }}" inputmode="decimal" autocomplete="off" placeholder="e.g. 0.11">
                 </label>
                 <label class="ds-pkg-field">
-                    <span>ALL TOTAL RETURN (USDT)</span>
-                    <input id="total_return" value="" readonly placeholder="Daily × days">
+                    <span>DISPLAY MONTHLY (illustration)</span>
+                    <input name="display_monthly" id="display_monthly" value="{{ $displayMonthly }}" inputmode="decimal" autocomplete="off" placeholder="e.g. 3.33">
+                </label>
+                <label class="ds-pkg-field">
+                    <span>ROUNDING POLICY</span>
+                    <select name="rounding_policy" id="rounding_policy">
+                        <option value="fixed_daily" @selected($roundingPolicy === 'fixed_daily')>Fixed daily</option>
+                        <option value="exact_cap_final_day" @selected($roundingPolicy === 'exact_cap_final_day')>Exact total + final day</option>
+                    </select>
+                </label>
+                <label class="ds-pkg-field">
+                    <span>TOTAL RETURN CAP (USDT)</span>
+                    <input name="total_return_cap" id="total_return_cap" value="{{ $totalReturnCap }}" inputmode="decimal" autocomplete="off" placeholder="Required for exact-return">
+                </label>
+                <label class="ds-pkg-field">
+                    <span>FINAL-DAY AMOUNT (USDT)</span>
+                    <input name="final_day_amount" id="final_day_amount" value="{{ $finalDayAmount }}" inputmode="decimal" autocomplete="off" placeholder="Auto from cap if blank">
+                </label>
+                <label class="ds-pkg-field">
+                    <span>MONTHLY ILLUSTRATION (accrual × 30)</span>
+                    <input id="monthly_return" value="" readonly placeholder="Accrual daily × 30">
+                </label>
+                <label class="ds-pkg-field">
+                    <span>ENGINE PRODUCT / CAP PREVIEW</span>
+                    <input id="total_return" value="" readonly placeholder="Cap or daily × days">
                 </label>
             </div>
-            <p class="ds-pkg-hint">Changing ROI creates a new plan version for future purchases only. Approved purchase snapshots stay unchanged.</p>
+            <p class="ds-pkg-hint">Display daily/monthly are illustrations for members. Accrual uses Accrual Per Day (and final-day amount when exact-return is selected). Skipped days are never restored by final-day adjustments. Changing ROI creates a new plan version for future purchases only.</p>
         </x-ui.card>
 
         <div class="ds-pkg-actions">
@@ -279,7 +307,12 @@
         }
         try {
             monthly.value = mul4(daily.value, 30) + ' USDT';
-            total.value = mul4(daily.value, days.value) + ' USDT';
+            const cap = document.getElementById('total_return_cap');
+            if (cap && cap.value) {
+                total.value = cap.value + ' USDT (cap)';
+            } else {
+                total.value = mul4(daily.value, days.value) + ' USDT';
+            }
             const d = parseInt(days.value, 10);
             if (!isNaN(d) && d > 0) {
                 const whole = Math.floor(d / 30);
@@ -297,6 +330,8 @@
         daily && daily.addEventListener(evt, refresh);
         days && days.addEventListener(evt, refresh);
         type && type.addEventListener(evt, refresh);
+        const cap = document.getElementById('total_return_cap');
+        cap && cap.addEventListener(evt, refresh);
     });
     refresh();
 

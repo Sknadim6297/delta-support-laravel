@@ -234,113 +234,120 @@ class PackagePurchaseService
 
     public function approve(PackagePurchase $purchase, User $admin): Invoice
     {
-        return DB::transaction(function () use ($purchase, $admin): Invoice {
-            $this->assertAdmin($admin);
-            Member::query()->where('member_id', $purchase->member_id)->lockForUpdate()->firstOrFail();
-            $locked = PackagePurchase::query()->whereKey($purchase->id)->lockForUpdate()->firstOrFail();
+        $planLocks = app(FinancialBusinessDateLock::class)->acquirePackagePlanGuard('approve package purchase');
 
-            if ($locked->funding_source === PackagePurchase::FUNDING_WORKING_WALLET) {
-                $reservation = PackagePurchaseReservation::query()
-                    ->where('package_purchase_id', $locked->id)
-                    ->lockForUpdate()
-                    ->first();
-                $this->validateWalletPurchaseReplayOrPending($locked, $reservation);
-            }
+        try {
+            return DB::transaction(function () use ($purchase, $admin): Invoice {
+                $this->assertAdmin($admin);
+                Member::query()->where('member_id', $purchase->member_id)->lockForUpdate()->firstOrFail();
+                $locked = PackagePurchase::query()->whereKey($purchase->id)->lockForUpdate()->firstOrFail();
 
-            $existing = Invoice::query()->where('package_purchase_id', $locked->id)->lockForUpdate()->first();
-            if ($existing) {
                 if ($locked->funding_source === PackagePurchase::FUNDING_WORKING_WALLET) {
-                    $this->validateSettledWalletPurchase($locked);
-                    if ($locked->status !== PackagePurchase::APPROVED) {
-                        throw ValidationException::withMessages([
-                            'purchase' => 'The settled wallet reservation conflicts with the purchase status.',
-                        ]);
+                    $reservation = PackagePurchaseReservation::query()
+                        ->where('package_purchase_id', $locked->id)
+                        ->lockForUpdate()
+                        ->first();
+                    $this->validateWalletPurchaseReplayOrPending($locked, $reservation);
+                }
+
+                $existing = Invoice::query()->where('package_purchase_id', $locked->id)->lockForUpdate()->first();
+                if ($existing) {
+                    if ($locked->funding_source === PackagePurchase::FUNDING_WORKING_WALLET) {
+                        $this->validateSettledWalletPurchase($locked);
+                        if ($locked->status !== PackagePurchase::APPROVED) {
+                            throw ValidationException::withMessages([
+                                'purchase' => 'The settled wallet reservation conflicts with the purchase status.',
+                            ]);
+                        }
+                    }
+                    // Idempotent: never duplicates income-term rows or credits wallets.
+                    app(PackageIncomeTermRecorder::class)->record($locked->fresh());
+
+                    return $existing;
+                }
+
+                if ($locked->status !== PackagePurchase::PENDING) {
+                    throw ValidationException::withMessages([
+                        'purchase' => 'Only a pending payment can be approved.',
+                    ]);
+                }
+
+                if ($locked->funding_source === PackagePurchase::FUNDING_WORKING_WALLET) {
+                    $this->assertWalletPurchasePostingEnabled();
+                    $this->settleWalletReservationLocked($locked, $admin);
+                }
+
+                $company = CompanySetting::current();
+                $member = Member::query()->where('member_id', $locked->member_id)->first();
+                $memberName = (string) ($member?->member_name ?? '');
+                if ($member && $member->status !== 'active') {
+                    $member->update(['status' => 'active']);
+                }
+                $approvedAt = now();
+                $locked->forceFill([
+                    'status' => PackagePurchase::APPROVED,
+                    'reviewed_at' => $approvedAt,
+                    'reviewed_by' => $admin->id,
+                    'rejection_reason' => null,
+                ])->save();
+
+                $invoice = Invoice::query()->create([
+                    'invoice_number' => $this->uniqueCode('DS-INV'),
+                    'package_purchase_id' => $locked->id,
+                    'purchase_reference' => $locked->reference,
+                    'member_id' => $locked->member_id,
+                    'member_name' => $memberName,
+                    'package_name' => $locked->package_name,
+                    'package_code' => $locked->package_code,
+                    'package_details' => $this->packageDetails($locked),
+                    'price_usd' => $locked->price_usd,
+                    'denomination' => $locked->denomination ?: 'USD',
+                    'currency_label' => $locked->currency_label,
+                    'network' => $locked->network,
+                    'payment_reference' => $locked->payment_reference,
+                    'payment_method' => $locked->payment_method,
+                    'company_name' => $company->company_name,
+                    'company_address' => $company->address,
+                    'company_email' => $company->email,
+                    'company_phone' => $company->phone,
+                    'purchased_at' => $locked->submitted_at,
+                    'approved_at' => $approvedAt,
+                    'status' => 'approved',
+                ]);
+
+                PaymentDecision::query()->create([
+                    'package_purchase_id' => $locked->id,
+                    'user_id' => $admin->id,
+                    'action' => 'approved',
+                    'reason' => null,
+                ]);
+
+                // Attach active plan version for future purchases when available (does not rewrite history).
+                // Package row is locked so concurrent plan cutover cannot attach mixed terms.
+                if (\Illuminate\Support\Facades\Schema::hasColumn('package_purchases', 'package_plan_version_id')
+                    && $locked->package_plan_version_id === null
+                    && $locked->package_id) {
+                    $catalog = Package::query()->whereKey($locked->package_id)->lockForUpdate()->first();
+                    if ($catalog) {
+                        $version = app(PackagePlanAdministration::class)->resolveVersionForNewPurchase($catalog);
+                        if ($version) {
+                            $locked->forceFill(['package_plan_version_id' => $version->id])->save();
+                        }
                     }
                 }
-                // Idempotent: never duplicates income-term rows or credits wallets.
+
+                // Snapshot package validity for this approval only. Never rewrites older purchases.
+                $this->snapshotPackageValidity($locked->fresh());
+
+                // Immutable income-term snapshot. Associate ranks fill only when
+                // DELTASUPPORT_ASSOCIATE_COMMISSION_SNAPSHOT=true. Never credits wallets.
                 app(PackageIncomeTermRecorder::class)->record($locked->fresh());
 
-                return $existing;
-            }
-
-            if ($locked->status !== PackagePurchase::PENDING) {
-                throw ValidationException::withMessages([
-                    'purchase' => 'Only a pending payment can be approved.',
-                ]);
-            }
-
-            if ($locked->funding_source === PackagePurchase::FUNDING_WORKING_WALLET) {
-                $this->assertWalletPurchasePostingEnabled();
-                $this->settleWalletReservationLocked($locked, $admin);
-            }
-
-            $company = CompanySetting::current();
-            $member = Member::query()->where('member_id', $locked->member_id)->first();
-            $memberName = (string) ($member?->member_name ?? '');
-            if ($member && $member->status !== 'active') {
-                $member->update(['status' => 'active']);
-            }
-            $approvedAt = now();
-            $locked->forceFill([
-                'status' => PackagePurchase::APPROVED,
-                'reviewed_at' => $approvedAt,
-                'reviewed_by' => $admin->id,
-                'rejection_reason' => null,
-            ])->save();
-
-            $invoice = Invoice::query()->create([
-                'invoice_number' => $this->uniqueCode('DS-INV'),
-                'package_purchase_id' => $locked->id,
-                'purchase_reference' => $locked->reference,
-                'member_id' => $locked->member_id,
-                'member_name' => $memberName,
-                'package_name' => $locked->package_name,
-                'package_code' => $locked->package_code,
-                'package_details' => $this->packageDetails($locked),
-                'price_usd' => $locked->price_usd,
-                'denomination' => $locked->denomination ?: 'USD',
-                'currency_label' => $locked->currency_label,
-                'network' => $locked->network,
-                'payment_reference' => $locked->payment_reference,
-                'payment_method' => $locked->payment_method,
-                'company_name' => $company->company_name,
-                'company_address' => $company->address,
-                'company_email' => $company->email,
-                'company_phone' => $company->phone,
-                'purchased_at' => $locked->submitted_at,
-                'approved_at' => $approvedAt,
-                'status' => 'approved',
-            ]);
-
-            PaymentDecision::query()->create([
-                'package_purchase_id' => $locked->id,
-                'user_id' => $admin->id,
-                'action' => 'approved',
-                'reason' => null,
-            ]);
-
-            // Attach active plan version for future purchases when available (does not rewrite history).
-            if (\Illuminate\Support\Facades\Schema::hasColumn('package_purchases', 'package_plan_version_id')
-                && $locked->package_plan_version_id === null
-                && $locked->package_id) {
-                $catalog = Package::query()->whereKey($locked->package_id)->first();
-                if ($catalog) {
-                    $version = app(PackagePlanAdministration::class)->resolveVersionForNewPurchase($catalog);
-                    if ($version) {
-                        $locked->forceFill(['package_plan_version_id' => $version->id])->save();
-                    }
-                }
-            }
-
-            // Snapshot package validity for this approval only. Never rewrites older purchases.
-            $this->snapshotPackageValidity($locked->fresh());
-
-            // Immutable income-term snapshot. Associate ranks fill only when
-            // DELTASUPPORT_ASSOCIATE_COMMISSION_SNAPSHOT=true. Never credits wallets.
-            app(PackageIncomeTermRecorder::class)->record($locked->fresh());
-
-            return $invoice;
-        });
+                return $invoice;
+            });
+        } finally {
+            app(FinancialBusinessDateLock::class)->releaseAll($planLocks);
+        }
     }
 
     public function recordForCustomer(Member $member, Package $package, User $admin, string $method, string $reference, string $idempotencyKey): Invoice

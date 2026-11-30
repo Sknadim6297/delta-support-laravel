@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\PackageIncomeTerm;
 use App\Models\PackagePurchase;
+use App\Support\PackageExactReturn;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -79,12 +80,61 @@ class PackageIncomeTermRecorder
                     ?? ($resolved['source'] ?? null);
             }
 
+            if ($resolved !== null) {
+                $payload = array_merge($payload, $this->exactReturnSnapshot($terms, $resolved));
+            }
+
             if (Schema::hasColumn('package_income_terms', 'associate_commission_version')) {
                 $payload = array_merge($payload, $this->associateSnapshot($locked, $terms));
             }
 
             return PackageIncomeTerm::query()->create($payload);
         });
+    }
+
+    /**
+     * @param  array<string, mixed>  $terms
+     * @param  array<string, mixed>  $resolved
+     * @return array<string, mixed>
+     */
+    private function exactReturnSnapshot(array $terms, array $resolved): array
+    {
+        $payload = [];
+        if (Schema::hasColumn('package_income_terms', 'total_return_cap')) {
+            $payload['total_return_cap'] = array_key_exists('total_return_cap', $terms)
+                ? $this->nullableDecimal($terms, 'total_return_cap')
+                : (isset($resolved['total_return_cap']) && $resolved['total_return_cap'] !== null
+                    ? bcadd((string) $resolved['total_return_cap'], '0', 4)
+                    : null);
+        }
+        if (Schema::hasColumn('package_income_terms', 'rounding_policy')) {
+            $payload['rounding_policy'] = array_key_exists('rounding_policy', $terms)
+                ? $this->nullableString($terms, 'rounding_policy')
+                : ($resolved['rounding_policy'] ?? PackageExactReturn::POLICY_FIXED_DAILY);
+        }
+        if (Schema::hasColumn('package_income_terms', 'final_day_amount')) {
+            $payload['final_day_amount'] = array_key_exists('final_day_amount', $terms)
+                ? $this->nullableDecimal($terms, 'final_day_amount')
+                : (isset($resolved['final_day_amount']) && $resolved['final_day_amount'] !== null
+                    ? bcadd((string) $resolved['final_day_amount'], '0', 4)
+                    : null);
+        }
+        if (Schema::hasColumn('package_income_terms', 'display_daily')) {
+            $payload['display_daily'] = array_key_exists('display_daily', $terms)
+                ? $this->nullableDecimal($terms, 'display_daily')
+                : (isset($resolved['display_daily']) && $resolved['display_daily'] !== null
+                    ? bcadd((string) $resolved['display_daily'], '0', 4)
+                    : null);
+        }
+        if (Schema::hasColumn('package_income_terms', 'display_monthly')) {
+            $payload['display_monthly'] = array_key_exists('display_monthly', $terms)
+                ? $this->nullableDecimal($terms, 'display_monthly')
+                : (isset($resolved['display_monthly']) && $resolved['display_monthly'] !== null
+                    ? bcadd((string) $resolved['display_monthly'], '0', 4)
+                    : null);
+        }
+
+        return $payload;
     }
 
     /**

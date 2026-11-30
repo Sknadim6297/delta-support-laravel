@@ -21,12 +21,17 @@ use Symfony\Component\HttpFoundation\Response;
 
 class CatalogController extends Controller
 {
-    public function explore(): View
+    public function explore(PackageIncomePolicy $policy): View
     {
         $packages = Package::query()->where('is_active', true)->orderBy('sort_order')->orderBy('name')->get();
+        $incomeByCode = [];
+        foreach ($packages as $package) {
+            $incomeByCode[$package->code] = $policy->definition($package->code);
+        }
 
         return view('member.packages.explore', [
             'packages' => $packages,
+            'incomeByCode' => $incomeByCode,
             'settings' => PaymentSetting::current(),
         ]);
     }
@@ -89,7 +94,7 @@ class CatalogController extends Controller
         return redirect()->route('member.payments.show', $purchase)->with('success', $message);
     }
 
-    public function mine(): View
+    public function mine(\App\Services\PackagePurchaseRoiEntitlementAudit $entitlementAudit): View
     {
         $memberId = \App\Support\MemberContext::id();
         $purchases = PackagePurchase::query()
@@ -98,7 +103,14 @@ class CatalogController extends Controller
             ->latest('submitted_at')
             ->paginate(15);
 
-        return view('member.packages.mine', compact('purchases'));
+        $entitlements = [];
+        foreach ($purchases as $purchase) {
+            if ($purchase->status === PackagePurchase::APPROVED) {
+                $entitlements[$purchase->id] = $entitlementAudit->rowForPurchase($purchase);
+            }
+        }
+
+        return view('member.packages.mine', compact('purchases', 'entitlements'));
     }
 
     public function payments(): View

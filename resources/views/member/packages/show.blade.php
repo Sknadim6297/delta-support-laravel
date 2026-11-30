@@ -64,8 +64,25 @@
                 </x-ui.card>
             @endif
 
-            @if($incomeRule && $incomeRule['commission_days'])
-                <x-ui.alert type="warning">Daily ROI {{ $incomeRule['roi_daily'] }} USDT for {{ $incomeRule['roi_days'] }} days. Level commission pool {{ $incomeRule['commission_pool'] }} USDT for {{ $incomeRule['commission_days'] }} days. The first accrual is 10 calendar days after approval. Generation is disabled, so this page does not credit a wallet.</x-ui.alert>
+            @if($incomeRule)
+                @php
+                    $displayDaily = \App\Support\PackageReturnDisplay::displayDaily($incomeRule['display_daily'] ?? null, $incomeRule['roi_daily'] ?? null);
+                    $displayMonthly = \App\Support\PackageReturnDisplay::displayMonthly($incomeRule['display_monthly'] ?? null, $incomeRule['display_daily'] ?? null, $incomeRule['roi_daily'] ?? null);
+                    $totalReturn = \App\Support\PackageReturnDisplay::totalReturn($incomeRule['roi_daily'] ?? null, $incomeRule['roi_days'] ?? null, $incomeRule['total_return_cap'] ?? null);
+                @endphp
+                <x-ui.alert type="info">
+                    Display daily {{ $displayDaily }} USDT / monthly illustration {{ $displayMonthly }} USDT.
+                    Accrual daily {{ $incomeRule['roi_daily'] }} USDT for {{ $incomeRule['roi_days'] }} days
+                    @if(!empty($incomeRule['total_return_cap']))
+                        (total return cap {{ $totalReturn }} USDT)
+                    @else
+                        (engine product {{ $totalReturn }} USDT)
+                    @endif.
+                    @if(!empty($incomeRule['commission_days']))
+                        Level commission pool {{ $incomeRule['commission_pool'] }} USDT for {{ $incomeRule['commission_days'] }} days.
+                    @endif
+                    First accrual is approval date + wait days. Skipped or stopped days are not restored by final-day adjustments.
+                </x-ui.alert>
             @elseif($package->reservesFutureIncome())
                 <x-ui.alert type="warning">No daily ROI or level-commission amount is stored for this package. It does not credit income.</x-ui.alert>
             @endif

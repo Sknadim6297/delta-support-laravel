@@ -36,6 +36,36 @@
                         <h2>{{ $package->name }}</h2>
                         <p class="ds-package-code">{{ $package->code }}</p>
                         <p class="ds-package-price">{{ \App\Support\MoneyDisplay::format($package->price_usd, $package->denomination) }}</p>
+                        @php $rule = $incomeByCode[$package->code] ?? null; @endphp
+                        @if($rule)
+                            @php
+                                $displayDaily = \App\Support\PackageReturnDisplay::displayDaily($rule['display_daily'] ?? null, $rule['roi_daily'] ?? null);
+                                $displayMonthly = \App\Support\PackageReturnDisplay::displayMonthly($rule['display_monthly'] ?? null, $rule['display_daily'] ?? null, $rule['roi_daily'] ?? null);
+                                $totalReturn = \App\Support\PackageReturnDisplay::totalReturn($rule['roi_daily'] ?? null, $rule['roi_days'] ?? null, $rule['total_return_cap'] ?? null);
+                            @endphp
+                            @php
+                                $monthsDisplay = \App\Support\PackageReturnDisplay::totalMonthsDisplay($rule['roi_days'] ?? null);
+                            @endphp
+                            <dl class="ds-package-meta">
+                                <div>
+                                    <dt>Daily (illustration)</dt>
+                                    <dd>{{ $displayDaily }} USDT</dd>
+                                </div>
+                                <div>
+                                    <dt>Monthly (illustration)</dt>
+                                    <dd>{{ $displayMonthly }} USDT</dd>
+                                </div>
+                                <div>
+                                    <dt>Duration</dt>
+                                    <dd>{{ $rule['roi_days'] }} days{{ $monthsDisplay ? ' ('.$monthsDisplay.' mo)' : '' }}</dd>
+                                </div>
+                                <div>
+                                    <dt>Total return</dt>
+                                    <dd>{{ $totalReturn }} USDT</dd>
+                                </div>
+                            </dl>
+                            <p class="ds-package-benefits">Monthly figures are 30-day illustrations. Accrual follows the approved plan snapshot after purchase. Missed days are not restored.</p>
+                        @endif
                         <dl class="ds-package-meta">
                             <div>
                                 <dt>Destinations</dt>

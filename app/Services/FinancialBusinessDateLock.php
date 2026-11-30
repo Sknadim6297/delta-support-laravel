@@ -27,6 +27,12 @@ class FinancialBusinessDateLock
 {
     public const RULE_GUARD_KEY = 'level-income-posting-rules';
 
+    /**
+     * Shared exclusive guard for package plan authorization, income_source cutover,
+     * purchase plan attachment, and financial:daily — prevents mixed plan terms.
+     */
+    public const PACKAGE_PLAN_GUARD_KEY = 'package-catalog-plan-cutover';
+
     /** Allowed clock skew (seconds) when requiring a near-full remaining lease. */
     private const LEASE_SKEW_SECONDS = 2;
 
@@ -59,6 +65,11 @@ class FinancialBusinessDateLock
         return self::RULE_GUARD_KEY;
     }
 
+    public function packagePlanGuardKey(): string
+    {
+        return self::PACKAGE_PLAN_GUARD_KEY;
+    }
+
     public function make(string $businessDate): Lock
     {
         return Cache::lock($this->key($businessDate), $this->ttlSeconds());
@@ -67,6 +78,41 @@ class FinancialBusinessDateLock
     public function makeRuleGuard(): Lock
     {
         return Cache::lock($this->ruleGuardKey(), $this->ttlSeconds());
+    }
+
+    public function makePackagePlanGuard(): Lock
+    {
+        return Cache::lock($this->packagePlanGuardKey(), $this->ttlSeconds());
+    }
+
+    /**
+     * Serialize plan cutover / income_source switch with purchase approvals and financial:daily.
+     *
+     * @return list<Lock>
+     *
+     * @throws ValidationException
+     */
+    public function acquirePackagePlanGuard(string $action): array
+    {
+        $locks = [];
+        try {
+            $guard = $this->makePackagePlanGuard();
+            if (! $guard->get()) {
+                throw ValidationException::withMessages([
+                    'financial_lock' => sprintf(
+                        'Cannot %s while package plan cutover, purchase approval plan attachment, or financial:daily holds %s. Wait and retry.',
+                        $action,
+                        $this->packagePlanGuardKey()
+                    ),
+                ]);
+            }
+            $locks[] = $guard;
+        } catch (Throwable $e) {
+            $this->releaseAll($locks);
+            throw $e;
+        }
+
+        return $locks;
     }
 
     /**
@@ -85,6 +131,14 @@ class FinancialBusinessDateLock
                 );
             }
             $locks[] = $guard;
+
+            $planGuard = $this->makePackagePlanGuard();
+            if (! $planGuard->get()) {
+                throw new RuntimeException(
+                    'Package income for '.$businessDate.' cannot start: package plan cutover or approval holds '.$this->packagePlanGuardKey().'.'
+                );
+            }
+            $locks[] = $planGuard;
 
             $dateLock = $this->make($businessDate);
             if (! $dateLock->get()) {

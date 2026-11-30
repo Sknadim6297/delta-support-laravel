@@ -76,6 +76,24 @@
                                 <dt>Approval date</dt>
                                 <dd>{{ $purchase->status === \App\Models\PackagePurchase::APPROVED && $purchase->reviewed_at ? $purchase->reviewed_at->timezone('Asia/Kolkata')->format('d M Y H:i') : 'Not recorded' }}</dd>
                             </div>
+                            @php $entitlement = $entitlements[$purchase->id] ?? null; @endphp
+                            @if($entitlement && ($entitlement['entitled'] ?? false))
+                                <div>
+                                    <dt>Snapshotted ROI</dt>
+                                    <dd>
+                                        Accrual {{ $entitlement['roi_daily'] }} USDT × {{ $entitlement['roi_days'] }} days
+                                        @if(!empty($entitlement['income_term']['display_daily']))
+                                            (display {{ $entitlement['income_term']['display_daily'] }} USDT/day)
+                                        @endif
+                                        · source {{ $entitlement['entitlement_source'] }}
+                                    </dd>
+                                </div>
+                            @elseif($purchase->status === \App\Models\PackagePurchase::APPROVED)
+                                <div>
+                                    <dt>Snapshotted ROI</dt>
+                                    <dd>No ROI entitlement on this purchase{{ !empty($entitlement['null_reason']) ? ' ('.$entitlement['null_reason'].')' : '' }}</dd>
+                                </div>
+                            @endif
                             @if($purchase->expires_at)
                                 <div>
                                     <dt>Expiry date</dt>

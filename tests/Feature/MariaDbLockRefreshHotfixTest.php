@@ -42,7 +42,7 @@ class MariaDbLockRefreshHotfixTest extends TestCase
         $this->assertSame(118, $service->minimumRemainingLeaseSeconds());
 
         $locks = $service->acquireForExecution('2026-12-22');
-        $this->assertCount(2, $locks);
+        $this->assertCount(3, $locks);
 
         try {
             $service->refreshOwned($locks);
@@ -289,11 +289,13 @@ class MariaDbLockRefreshHotfixTest extends TestCase
 
         $locks = $service->acquireForExecution('2026-12-27');
         try {
-            $this->assertCount(2, $locks);
+            $this->assertCount(3, $locks);
             $guardMeta = $service->databaseLockMeta($locks[0]);
-            $dateMeta = $service->databaseLockMeta($locks[1]);
+            $planMeta = $service->databaseLockMeta($locks[1]);
+            $dateMeta = $service->databaseLockMeta($locks[2]);
 
             $this->assertStringContainsString(FinancialBusinessDateLock::RULE_GUARD_KEY, $guardMeta['key']);
+            $this->assertStringContainsString(FinancialBusinessDateLock::PACKAGE_PLAN_GUARD_KEY, $planMeta['key']);
             $this->assertStringContainsString('package-income-2026-12-27', $dateMeta['key']);
             $this->assertSame($guardMeta['table'], $dateMeta['table']);
 

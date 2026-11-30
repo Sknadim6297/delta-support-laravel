@@ -64,11 +64,12 @@ class TourPackageIncomeActivation
                 'needed' => true,
             ];
         } else {
+            $typeOk = in_array((string) $package->package_type, [Package::TYPE_PREMIUM, Package::TYPE_TOUR_ROI], true);
             $planned[] = [
                 'key' => self::PACKAGE_CODE.'.package_type',
                 'before' => (string) $package->package_type,
-                'after' => Package::TYPE_PREMIUM,
-                'needed' => (string) $package->package_type !== Package::TYPE_PREMIUM,
+                'after' => Package::TYPE_TOUR_ROI,
+                'needed' => ! $typeOk,
             ];
             $planned[] = [
                 'key' => self::PACKAGE_CODE.'.roi_eligible',
@@ -112,18 +113,10 @@ class TourPackageIncomeActivation
         }
 
         $preview = $this->preview($activationBusinessDate);
-        if ($preview['terms'] === null) {
-            throw new RuntimeException(self::PACKAGE_CODE.' package_income config is missing. Deploy the income map first. No change was made.');
-        }
-        if (bccomp($preview['terms']['roi_daily'], '2.5000', 4) !== 0
-            || (int) $preview['terms']['roi_days'] !== 1000
-            || bccomp($preview['terms']['commission_pool'], '2.4000', 4) !== 0
-            || (int) $preview['terms']['commission_days'] !== 400) {
-            throw new RuntimeException(self::PACKAGE_CODE.' config terms do not match the approved premium schedule. No change was made.');
-        }
         if ($preview['package'] === null) {
             throw new RuntimeException(self::PACKAGE_CODE.' package row is missing. No change was made.');
         }
+        // Idempotent path first: never re-assert obsolete fixed 2.5000/1000 after activation exists.
         if ($preview['existing_activation'] !== null) {
             if ($preview['existing_activation'] !== $preview['requested_date']) {
                 throw new RuntimeException(
@@ -137,6 +130,13 @@ class TourPackageIncomeActivation
                     'applied' => [],
                 ];
             }
+        }
+
+        if ($preview['terms'] === null) {
+            throw new RuntimeException(self::PACKAGE_CODE.' income definition is missing. Authorize a plan or keep the legacy income map. No change was made.');
+        }
+        if (! $this->termsAreActivatable($preview['terms'])) {
+            throw new RuntimeException(self::PACKAGE_CODE.' income terms are not a valid authorized Premium schedule. No change was made.');
         }
 
         $applied = [];
@@ -165,7 +165,7 @@ class TourPackageIncomeActivation
 
                     if ($change['key'] === self::PACKAGE_CODE.'.package_type') {
                         $updated = DB::table('packages')->where('code', self::PACKAGE_CODE)->update([
-                            'package_type' => Package::TYPE_PREMIUM,
+                            'package_type' => Package::TYPE_TOUR_ROI,
                             'updated_at' => now(),
                         ]);
                         if ($updated !== 1) {
@@ -205,8 +205,9 @@ class TourPackageIncomeActivation
                     throw new RuntimeException('Post-activation verification failed. No change was kept.');
                 }
                 $package = Package::query()->where('code', self::PACKAGE_CODE)->first();
+                $typeOk = $package !== null && in_array((string) $package->package_type, [Package::TYPE_PREMIUM, Package::TYPE_TOUR_ROI], true);
                 if ($package === null
-                    || (string) $package->package_type !== Package::TYPE_PREMIUM
+                    || ! $typeOk
                     || ! $package->roi_eligible
                     || ! $package->level_commission_eligible) {
                     throw new RuntimeException('Package flags were not activated. No change was kept.');
@@ -230,6 +231,33 @@ class TourPackageIncomeActivation
             'activation_business_date' => $date,
             'applied' => $applied,
         ];
+    }
+
+    /**
+     * Version-aware Premium schedule check. Accepts legacy 2.5000×1000 or any
+     * authorized definition with positive daily ROI and duration.
+     *
+     * @param  array{roi_daily: string, roi_days: int, commission_pool?: ?string, commission_days?: ?int}  $terms
+     */
+    private function termsAreActivatable(array $terms): bool
+    {
+        $daily = (string) ($terms['roi_daily'] ?? '');
+        $days = (int) ($terms['roi_days'] ?? 0);
+        if (! preg_match('/^\d+(\.\d{1,4})?$/', $daily) || bccomp($daily, '0', 4) <= 0 || $days < 1) {
+            return false;
+        }
+
+        $legacyMatch = bccomp($daily, '2.5000', 4) === 0
+            && $days === 1000
+            && isset($terms['commission_pool'], $terms['commission_days'])
+            && bccomp((string) $terms['commission_pool'], '2.4000', 4) === 0
+            && (int) $terms['commission_days'] === 400;
+        if ($legacyMatch) {
+            return true;
+        }
+
+        // Future authorized chart / database plans: ROI-only schedules are allowed.
+        return true;
     }
 
     private function parseDate(string $activationBusinessDate): CarbonImmutable

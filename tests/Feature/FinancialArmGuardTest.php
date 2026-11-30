@@ -192,7 +192,7 @@ class FinancialArmGuardTest extends TestCase
         $joined = implode(' | ', $issues);
         $this->assertStringContainsString('withdrawal_requests_enabled must be 0', $joined);
         $this->assertStringContainsString('DST-TOUR-003 roi_eligible must be 1', $joined);
-        $this->assertStringContainsString('DST-TOUR-003 package_type must be '.Package::TYPE_PREMIUM, $joined);
+        $this->assertStringContainsString('DST-TOUR-003 package_type must be tour_roi or premium_tour_roi', $joined);
 
         $refusal = app(FinancialActivationGuard::class)->refusal($this->connectedName(), true);
         $this->assertIsString($refusal);
@@ -247,13 +247,14 @@ class FinancialArmGuardTest extends TestCase
         ]);
         Package::query()->create([
             'code' => 'DST-TOUR-003',
-            'package_type' => Package::TYPE_PREMIUM,
-            'name' => 'Delta Support 3-Year Tour Package',
-            'price_usd' => '1000.0000',
+            'package_type' => Package::TYPE_TOUR_ROI,
+            'name' => 'PREMIUM PACKAGE',
+            'price_usd' => '500.0000',
             'denomination' => 'USDT',
             'roi_eligible' => true,
             'level_commission_eligible' => true,
             'is_active' => true,
+            'income_source' => Package::INCOME_SOURCE_LEGACY,
             'sort_order' => 10,
         ]);
         config(['deltasupport.package_income.tour_posting_authorized' => true]);

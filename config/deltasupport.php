@@ -198,6 +198,30 @@ return [
     ],
 
     /*
+    | Client chart exact-return schedule (PROPOSED for future purchases).
+    | Does not replace package_income.packages. Does not flip income_source.
+    | Does not credit wallets. Rounding + principal treatment remain pending
+    | written confirmation before production plan authorization.
+    | Historical Premium (legacy 2.5000 × 1000) stays in package_income.packages.
+    */
+    'client_chart_plan' => [
+        'version_code' => 'client_chart_exact_return_v1',
+        'status' => 'proposed',
+        'active' => false,
+        'applies_to_new_purchases' => false,
+        /*
+        | Explicit production gate for financial:activate-client-chart-plans.
+        | Keep false until written rounding + principal + cutover approval.
+        */
+        'activation_authorized' => filter_var(
+            env('DELTASUPPORT_CLIENT_CHART_ACTIVATION_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        'rounding_policy' => 'exact_cap_final_day',
+        'notes' => 'Proposed initial configuration only — not a permanent hardcoded restriction. Admin may publish other authorized prices/ROI/caps via Package Management. Accrual dailies: Silver 0.1111, Gold 0.2500, Premium 1.4286, VIP 3.3333, Diamond 17.5439. Display dailies remain marketing illustrations (0.11 / 0.25 / 1.43 / 3.33 / 17.54).',
+    ],
+
+    /*
     | Original Delta Support Tour & Travels package plan (PROPOSED / inactive).
     | Does not replace package_income.packages. Does not credit wallets.
     | Conversion basis INR 104 = 1 USDT is a proposed fixed business ratio,

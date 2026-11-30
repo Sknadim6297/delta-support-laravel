@@ -19,8 +19,10 @@ use Illuminate\Validation\ValidationException;
  */
 class PackagePlanAdministration
 {
-    public function __construct(private readonly PackageIncomeDefinitionResolver $resolver)
-    {
+    public function __construct(
+        private readonly PackageIncomeDefinitionResolver $resolver,
+        private readonly FinancialBusinessDateLock $businessDateLock,
+    ) {
     }
 
     /**
@@ -301,64 +303,74 @@ class PackagePlanAdministration
         }
 
         $ledgerBefore = WalletLedgerEntry::query()->count();
+        $planLocks = $this->businessDateLock->acquirePackagePlanGuard('authorize package accrual plan');
 
-        return DB::transaction(function () use ($package, $admin, $ip, $ledgerBefore): PackagePlanVersion {
-            $locked = Package::query()->whereKey($package->id)->lockForUpdate()->firstOrFail();
-            if ($locked->package_type === Package::TYPE_TOUR || ! $locked->reservesFutureIncome()) {
-                throw ValidationException::withMessages([
-                    'authorize_accrual' => 'Tour-only packages cannot authorize ROI accrual plans.',
-                ]);
-            }
+        try {
+            return DB::transaction(function () use ($package, $admin, $ip, $ledgerBefore): PackagePlanVersion {
+                $locked = Package::query()->whereKey($package->id)->lockForUpdate()->firstOrFail();
+                if ($locked->package_type === Package::TYPE_TOUR || ! $locked->reservesFutureIncome()) {
+                    throw ValidationException::withMessages([
+                        'authorize_accrual' => 'Tour-only packages cannot authorize ROI accrual plans.',
+                    ]);
+                }
+                if (strtoupper((string) $locked->code) === 'DST-RY-006') {
+                    throw ValidationException::withMessages([
+                        'authorize_accrual' => 'Delta Share (DST-RY-006) is Tour Only and cannot authorize ROI accrual plans.',
+                    ]);
+                }
 
-            $version = $this->resolver->activeVersionForPackage($locked);
-            if ($version === null || $version->status !== PackagePlanVersion::STATUS_PUBLISHED) {
-                throw ValidationException::withMessages([
-                    'authorize_accrual' => 'Publish a plan with Daily ROI and duration before authorizing accrual.',
-                ]);
-            }
-            if (! $version->has_daily_roi || $version->roi_daily === null || $version->roi_days === null || (int) $version->roi_days < 1) {
-                throw ValidationException::withMessages([
-                    'authorize_accrual' => 'The published plan must include Daily ROI and ROI days before authorization.',
-                ]);
-            }
+                $version = $this->resolver->activeVersionForPackage($locked);
+                if ($version === null || $version->status !== PackagePlanVersion::STATUS_PUBLISHED) {
+                    throw ValidationException::withMessages([
+                        'authorize_accrual' => 'Publish a plan with Daily ROI and duration before authorizing accrual.',
+                    ]);
+                }
+                if (! $version->has_daily_roi || $version->roi_daily === null || $version->roi_days === null || (int) $version->roi_days < 1) {
+                    throw ValidationException::withMessages([
+                        'authorize_accrual' => 'The published plan must include Daily ROI and ROI days before authorization.',
+                    ]);
+                }
 
-            $beforePackage = $this->snapshotPackage($locked);
-            $beforeVersion = $version->toArray();
+                $beforePackage = $this->snapshotPackage($locked);
+                $beforeVersion = $version->toArray();
 
-            $version->accrual_authority = true;
-            $version->save();
+                $version->accrual_authority = true;
+                $version->save();
 
-            if ((string) ($locked->income_source ?: Package::INCOME_SOURCE_LEGACY) !== Package::INCOME_SOURCE_DATABASE) {
-                $locked->income_source = Package::INCOME_SOURCE_DATABASE;
-            }
-            if (! $locked->roi_eligible) {
-                $locked->roi_eligible = true;
-            }
-            $locked->active_plan_version_id = $version->id;
-            $locked->save();
+                if ((string) ($locked->income_source ?: Package::INCOME_SOURCE_LEGACY) !== Package::INCOME_SOURCE_DATABASE) {
+                    $locked->income_source = Package::INCOME_SOURCE_DATABASE;
+                }
+                if (! $locked->roi_eligible) {
+                    $locked->roi_eligible = true;
+                }
+                $locked->active_plan_version_id = $version->id;
+                $locked->save();
 
-            $this->audit(
-                $locked->fresh(),
-                $version->fresh(),
-                $admin,
-                'accrual_plan_authorized',
-                [
-                    'package' => $beforePackage,
-                    'version' => $beforeVersion,
-                ],
-                [
-                    'package' => $this->snapshotPackage($locked->fresh()),
-                    'version' => $version->fresh()->toArray(),
-                    'note' => 'Future purchases only. Historical approved purchases were not rewritten.',
-                ],
-                $ip
-            );
-            $this->activity($admin, 'package_accrual_plan_authorized', $locked->code.' v'.$version->version_number);
+                $this->audit(
+                    $locked->fresh(),
+                    $version->fresh(),
+                    $admin,
+                    'accrual_plan_authorized',
+                    [
+                        'package' => $beforePackage,
+                        'version' => $beforeVersion,
+                    ],
+                    [
+                        'package' => $this->snapshotPackage($locked->fresh()),
+                        'version' => $version->fresh()->toArray(),
+                        'note' => 'Future purchases only. Historical approved purchases were not rewritten.',
+                    ],
+                    $ip
+                );
+                $this->activity($admin, 'package_accrual_plan_authorized', $locked->code.' v'.$version->version_number);
 
-            abort_unless(WalletLedgerEntry::query()->count() === $ledgerBefore, 500);
+                abort_unless(WalletLedgerEntry::query()->count() === $ledgerBefore, 500);
 
-            return $version->fresh();
-        });
+                return $version->fresh();
+            });
+        } finally {
+            $this->businessDateLock->releaseAll($planLocks);
+        }
     }
 
     /**
@@ -394,34 +406,40 @@ class PackagePlanAdministration
             ]);
         }
 
-        return DB::transaction(function () use ($package, $incomeSource, $confirmed, $admin, $ip): Package {
-            $locked = Package::query()->whereKey($package->id)->lockForUpdate()->firstOrFail();
-            $current = (string) ($locked->income_source ?: Package::INCOME_SOURCE_LEGACY);
-            if ($current === $incomeSource) {
-                return $locked;
-            }
+        $planLocks = $this->businessDateLock->acquirePackagePlanGuard('switch package income_source');
 
-            if (! $confirmed) {
-                throw ValidationException::withMessages([
-                    'confirm_income_source_change' => 'Confirm the income source change before switching. Historical purchases stay on their snapshots.',
-                ]);
-            }
-
-            if ($incomeSource === Package::INCOME_SOURCE_DATABASE) {
-                $version = $this->resolver->activeVersionForPackage($locked);
-                if ($version === null || ! $version->has_daily_roi) {
-                    // Allow switch for tour-only / ROI-off packages; catalog ROI may remain unconfigured until a plan is published.
+        try {
+            return DB::transaction(function () use ($package, $incomeSource, $confirmed, $admin, $ip): Package {
+                $locked = Package::query()->whereKey($package->id)->lockForUpdate()->firstOrFail();
+                $current = (string) ($locked->income_source ?: Package::INCOME_SOURCE_LEGACY);
+                if ($current === $incomeSource) {
+                    return $locked;
                 }
-            }
 
-            $before = $this->snapshotPackage($locked);
-            $locked->income_source = $incomeSource;
-            $locked->save();
-            $this->audit($locked, $locked->activePlanVersion, $admin, 'income_source_changed', $before, $this->snapshotPackage($locked), $ip);
-            $this->activity($admin, 'package_income_source_changed', $locked->code.' → '.$incomeSource);
+                if (! $confirmed) {
+                    throw ValidationException::withMessages([
+                        'confirm_income_source_change' => 'Confirm the income source change before switching. Historical purchases stay on their snapshots.',
+                    ]);
+                }
 
-            return $locked->fresh();
-        });
+                if ($incomeSource === Package::INCOME_SOURCE_DATABASE) {
+                    $version = $this->resolver->activeVersionForPackage($locked);
+                    if ($version === null || ! $version->has_daily_roi) {
+                        // Allow switch for tour-only / ROI-off packages; catalog ROI may remain unconfigured until a plan is published.
+                    }
+                }
+
+                $before = $this->snapshotPackage($locked);
+                $locked->income_source = $incomeSource;
+                $locked->save();
+                $this->audit($locked, $locked->activePlanVersion, $admin, 'income_source_changed', $before, $this->snapshotPackage($locked), $ip);
+                $this->activity($admin, 'package_income_source_changed', $locked->code.' → '.$incomeSource);
+
+                return $locked->fresh();
+            });
+        } finally {
+            $this->businessDateLock->releaseAll($planLocks);
+        }
     }
 
     /**
@@ -545,6 +563,49 @@ class PackagePlanAdministration
                 ]);
             }
         }
+
+        $policy = (string) ($plan['rounding_policy'] ?? \App\Support\PackageExactReturn::POLICY_FIXED_DAILY);
+        if (! in_array($policy, [
+            \App\Support\PackageExactReturn::POLICY_FIXED_DAILY,
+            \App\Support\PackageExactReturn::POLICY_EXACT_CAP_FINAL_DAY,
+        ], true)) {
+            throw ValidationException::withMessages([
+                'rounding_policy' => 'Rounding policy must be fixed_daily or exact_cap_final_day.',
+            ]);
+        }
+
+        $cap = $plan['total_return_cap'] ?? null;
+        $final = $plan['final_day_amount'] ?? null;
+        if ($policy === \App\Support\PackageExactReturn::POLICY_EXACT_CAP_FINAL_DAY) {
+            if ($cap === null || $cap === '' || ! preg_match('/^\d{1,12}(\.\d{1,4})?$/', (string) $cap) || bccomp((string) $cap, '0', 4) <= 0) {
+                throw ValidationException::withMessages([
+                    'total_return_cap' => 'Exact-return plans require a positive total return cap (USDT).',
+                ]);
+            }
+            if ($final === null || $final === '') {
+                $final = \App\Support\PackageExactReturn::finalDayFromCap((string) $cap, $daily, $days);
+            } elseif (! preg_match('/^\d{1,12}(\.\d{1,4})?$/', (string) $final) || bccomp((string) $final, '0', 4) < 0) {
+                throw ValidationException::withMessages([
+                    'final_day_amount' => 'Final-day amount must be zero or a positive USDT amount with up to 4 decimals.',
+                ]);
+            }
+            if (! \App\Support\PackageExactReturn::cumulativeMatchesCap($daily, (string) $final, $days, (string) $cap)) {
+                throw ValidationException::withMessages([
+                    'total_return_cap' => 'Daily ROI × (days−1) + final-day amount must equal the total return cap.',
+                ]);
+            }
+        }
+
+        foreach (['display_daily', 'display_monthly'] as $displayKey) {
+            if (! isset($plan[$displayKey]) || $plan[$displayKey] === null || $plan[$displayKey] === '') {
+                continue;
+            }
+            if (! preg_match('/^\d{1,12}(\.\d{1,4})?$/', (string) $plan[$displayKey])) {
+                throw ValidationException::withMessages([
+                    $displayKey => 'Display amounts must use up to 4 decimals.',
+                ]);
+            }
+        }
     }
 
     /**
@@ -632,6 +693,34 @@ class PackagePlanAdministration
         $version->has_daily_roi = $hasRoi;
         $version->roi_daily = $hasRoi ? bcadd((string) $plan['roi_daily'], '0', 4) : null;
         $version->roi_days = $hasRoi ? (int) $plan['roi_days'] : null;
+        if (\Illuminate\Support\Facades\Schema::hasColumn('package_plan_versions', 'total_return_cap')) {
+            $version->total_return_cap = $hasRoi && isset($plan['total_return_cap']) && $plan['total_return_cap'] !== '' && $plan['total_return_cap'] !== null
+                ? bcadd((string) $plan['total_return_cap'], '0', 4)
+                : null;
+            $version->rounding_policy = $hasRoi
+                ? (string) ($plan['rounding_policy'] ?? \App\Support\PackageExactReturn::POLICY_FIXED_DAILY)
+                : null;
+            $finalDay = null;
+            if ($hasRoi) {
+                if (isset($plan['final_day_amount']) && $plan['final_day_amount'] !== '' && $plan['final_day_amount'] !== null) {
+                    $finalDay = bcadd((string) $plan['final_day_amount'], '0', 4);
+                } elseif (($plan['rounding_policy'] ?? null) === \App\Support\PackageExactReturn::POLICY_EXACT_CAP_FINAL_DAY
+                    && isset($plan['total_return_cap']) && $plan['total_return_cap'] !== '' && $plan['total_return_cap'] !== null) {
+                    $finalDay = \App\Support\PackageExactReturn::finalDayFromCap(
+                        (string) $plan['total_return_cap'],
+                        (string) $plan['roi_daily'],
+                        (int) $plan['roi_days']
+                    );
+                }
+            }
+            $version->final_day_amount = $finalDay;
+            $version->display_daily = $hasRoi && isset($plan['display_daily']) && $plan['display_daily'] !== '' && $plan['display_daily'] !== null
+                ? bcadd((string) $plan['display_daily'], '0', 4)
+                : null;
+            $version->display_monthly = $hasRoi && isset($plan['display_monthly']) && $plan['display_monthly'] !== '' && $plan['display_monthly'] !== null
+                ? bcadd((string) $plan['display_monthly'], '0', 4)
+                : null;
+        }
         $version->wait_days = isset($plan['wait_days']) && $plan['wait_days'] !== '' && $plan['wait_days'] !== null
             ? (int) $plan['wait_days']
             : null;

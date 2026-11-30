@@ -21,6 +21,11 @@ class PackagePlanVersion extends Model
         'has_daily_roi',
         'roi_daily',
         'roi_days',
+        'total_return_cap',
+        'rounding_policy',
+        'final_day_amount',
+        'display_daily',
+        'display_monthly',
         'wait_days',
         'roi_start_rule',
         'roi_end_rule',
@@ -50,6 +55,10 @@ class PackagePlanVersion extends Model
         'has_daily_roi' => 'boolean',
         'roi_daily' => 'decimal:4',
         'roi_days' => 'integer',
+        'total_return_cap' => 'decimal:4',
+        'final_day_amount' => 'decimal:4',
+        'display_daily' => 'decimal:4',
+        'display_monthly' => 'decimal:4',
         'wait_days' => 'integer',
         'commission_pool' => 'decimal:4',
         'commission_days' => 'integer',
@@ -93,11 +102,25 @@ class PackagePlanVersion extends Model
             return null;
         }
 
+        if ($this->total_return_cap !== null && $this->total_return_cap !== '') {
+            return bcadd((string) $this->total_return_cap, '0', 4);
+        }
+
         return bcmul(bcadd((string) $this->roi_daily, '0', 4), (string) $this->roi_days, 4);
     }
 
     /**
-     * @return array{roi_daily: string, roi_days: int, commission_pool: ?string, commission_days: ?int}|null
+     * @return array{
+     *   roi_daily: string,
+     *   roi_days: int,
+     *   commission_pool: ?string,
+     *   commission_days: ?int,
+     *   total_return_cap: ?string,
+     *   rounding_policy: ?string,
+     *   final_day_amount: ?string,
+     *   display_daily: ?string,
+     *   display_monthly: ?string
+     * }|null
      */
     public function asIncomeDefinition(): ?array
     {
@@ -110,6 +133,11 @@ class PackagePlanVersion extends Model
             'roi_days' => (int) $this->roi_days,
             'commission_pool' => $this->commission_pool === null ? null : bcadd((string) $this->commission_pool, '0', 4),
             'commission_days' => $this->commission_days === null ? null : (int) $this->commission_days,
+            'total_return_cap' => $this->total_return_cap === null ? null : bcadd((string) $this->total_return_cap, '0', 4),
+            'rounding_policy' => $this->rounding_policy,
+            'final_day_amount' => $this->final_day_amount === null ? null : bcadd((string) $this->final_day_amount, '0', 4),
+            'display_daily' => $this->display_daily === null ? null : bcadd((string) $this->display_daily, '0', 4),
+            'display_monthly' => $this->display_monthly === null ? null : bcadd((string) $this->display_monthly, '0', 4),
         ];
     }
 }

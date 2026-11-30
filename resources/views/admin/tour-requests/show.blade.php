@@ -73,7 +73,7 @@
                 <div>
                     <label for="contacted_at">Contact date</label>
                     <input type="datetime-local" id="contacted_at" name="contacted_at"
-                        value="{{ old('contacted_at', optional($tourRequest->contacted_at)->timezone('Asia/Kolkata')->format('Y-m-d\\TH:i')) }}">
+                        value="{{ old('contacted_at', $tourRequest->contacted_at?->timezone('Asia/Kolkata')->format('Y-m-d\\TH:i')) }}">
                 </div>
                 <div style="grid-column:1/-1;">
                     <label for="note">Follow-up note (history)</label>
