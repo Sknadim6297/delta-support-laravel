@@ -50,6 +50,10 @@ class PackageIncomeTermRecorder
                 'snapshotted_at' => now(),
             ];
 
+            if (Schema::hasColumn('package_income_terms', 'commission_days')) {
+                $payload['commission_days'] = $this->nullableInteger($terms, 'commission_days');
+            }
+
             // Fill ROI snapshot from resolved definition only when caller omitted those keys.
             if ($resolved !== null) {
                 if (! array_key_exists('income_eligible', $terms)) {
@@ -63,6 +67,11 @@ class PackageIncomeTermRecorder
                 }
                 if (! array_key_exists('commission_base', $terms) && ($resolved['commission_pool'] ?? null) !== null) {
                     $payload['commission_base'] = $resolved['commission_pool'];
+                }
+                if (Schema::hasColumn('package_income_terms', 'commission_days')
+                    && ! array_key_exists('commission_days', $terms)
+                    && ($resolved['commission_days'] ?? null) !== null) {
+                    $payload['commission_days'] = (int) $resolved['commission_days'];
                 }
                 if (! array_key_exists('first_accrual_rule', $terms)) {
                     $payload['first_accrual_rule'] = 'approval_plus_wait_days';

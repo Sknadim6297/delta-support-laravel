@@ -265,20 +265,45 @@ class PackageIncomeDefinitionResolver
             return null;
         }
 
+        $planVersionId = $term->package_plan_version_id ? (int) $term->package_plan_version_id : null;
+        $linkedPlan = null;
+        if ($planVersionId !== null) {
+            $linkedPlan = PackagePlanVersion::query()->find($planVersionId);
+        }
+
+        $commissionPool = $term->commission_base === null || $term->commission_base === ''
+            ? null
+            : bcadd((string) $term->commission_base, '0', 4);
+
+        // Prefer immutable term snapshot; otherwise the purchase-linked immutable plan version.
+        // Never invent from the current catalog or live legacy config.
+        $commissionDays = null;
+        if (Schema::hasColumn('package_income_terms', 'commission_days')
+            && $term->commission_days !== null
+            && (int) $term->commission_days > 0) {
+            $commissionDays = (int) $term->commission_days;
+        } elseif ($linkedPlan !== null && $linkedPlan->commission_days !== null && (int) $linkedPlan->commission_days > 0) {
+            $commissionDays = (int) $linkedPlan->commission_days;
+        }
+
+        // Pool may also come from the linked immutable plan when the term omitted it
+        // (post-activation defect terms linked to a later-corrected plan stay on the old version).
+        if ($commissionPool === null && $linkedPlan !== null && $linkedPlan->commission_pool !== null) {
+            $commissionPool = bcadd((string) $linkedPlan->commission_pool, '0', 4);
+        }
+
         return [
             'roi_daily' => bcadd((string) $term->monthly_amount, '0', 4),
             'roi_days' => (int) $term->duration_months,
-            'commission_pool' => $term->commission_base === null || $term->commission_base === ''
-                ? null
-                : bcadd((string) $term->commission_base, '0', 4),
-            'commission_days' => null,
+            'commission_pool' => $commissionPool,
+            'commission_days' => $commissionDays,
             'total_return_cap' => $term->total_return_cap === null ? null : bcadd((string) $term->total_return_cap, '0', 4),
             'rounding_policy' => $term->rounding_policy,
             'final_day_amount' => $term->final_day_amount === null ? null : bcadd((string) $term->final_day_amount, '0', 4),
             'display_daily' => $term->display_daily === null ? null : bcadd((string) $term->display_daily, '0', 4),
             'display_monthly' => $term->display_monthly === null ? null : bcadd((string) $term->display_monthly, '0', 4),
             'source' => self::SOURCE_SNAPSHOT,
-            'package_plan_version_id' => $term->package_plan_version_id ? (int) $term->package_plan_version_id : null,
+            'package_plan_version_id' => $planVersionId,
         ];
     }
 

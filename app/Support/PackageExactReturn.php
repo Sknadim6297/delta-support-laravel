@@ -27,7 +27,10 @@ final class PackageExactReturn
      *   roi_daily: string,
      *   final_day_amount: string,
      *   rounding_policy: string,
-     *   wait_days: int
+     *   wait_days: int,
+     *   commission_pool: ?string,
+     *   commission_days: ?int,
+     *   level_commission_eligible: bool
      * }>
      */
     public static function clientChart(): array
@@ -47,6 +50,9 @@ final class PackageExactReturn
                 'roi_daily' => '0.1111',
                 'final_day_amount' => '0.1211',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
+                'commission_pool' => null,
+                'commission_days' => null,
+                'level_commission_eligible' => false,
             ],
             [
                 'code' => 'DST-ROI-002',
@@ -60,6 +66,10 @@ final class PackageExactReturn
                 'roi_daily' => '0.2500',
                 'final_day_amount' => '0.2500',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
+                // Approved Level Income policy (unchanged by ROI chart cutover).
+                'commission_pool' => '0.2400',
+                'commission_days' => 400,
+                'level_commission_eligible' => true,
             ],
             [
                 'code' => 'DST-TOUR-003',
@@ -73,6 +83,10 @@ final class PackageExactReturn
                 'roi_daily' => '1.4286',
                 'final_day_amount' => '1.4086',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
+                // Approved Level Income policy (unchanged by ROI chart cutover).
+                'commission_pool' => '2.4000',
+                'commission_days' => 400,
+                'level_commission_eligible' => true,
             ],
             [
                 'code' => 'DST-TOUR-004',
@@ -86,6 +100,9 @@ final class PackageExactReturn
                 'roi_daily' => '3.3333',
                 'final_day_amount' => '3.3533',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
+                'commission_pool' => null,
+                'commission_days' => null,
+                'level_commission_eligible' => false,
             ],
             [
                 'code' => 'DST-TOUR-005',
@@ -99,8 +116,35 @@ final class PackageExactReturn
                 'roi_daily' => '17.5439',
                 'final_day_amount' => '17.5209',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
+                'commission_pool' => null,
+                'commission_days' => null,
+                'level_commission_eligible' => false,
             ],
         ];
+    }
+
+    /**
+     * Approved Level Income daily pool + duration by package code.
+     *
+     * @return array{commission_pool: string, commission_days: int}|null
+     */
+    public static function approvedLevelCommission(string $packageCode): ?array
+    {
+        foreach (self::clientChart() as $row) {
+            if ($row['code'] !== $packageCode) {
+                continue;
+            }
+            if ($row['commission_pool'] === null || $row['commission_days'] === null) {
+                return null;
+            }
+
+            return [
+                'commission_pool' => bcadd((string) $row['commission_pool'], '0', 4),
+                'commission_days' => (int) $row['commission_days'],
+            ];
+        }
+
+        return null;
     }
 
     /**

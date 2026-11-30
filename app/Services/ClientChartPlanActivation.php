@@ -234,6 +234,16 @@ class ClientChartPlanActivation
      */
     private function planPayloadFromChart(array $chart, bool $accrualAuthority): array
     {
+        $levelEligible = (bool) ($chart['level_commission_eligible']
+            ?? in_array($chart['code'], ['DST-ROI-002', 'DST-TOUR-003'], true));
+        $approved = PackageExactReturn::approvedLevelCommission((string) $chart['code']);
+        $pool = array_key_exists('commission_pool', $chart)
+            ? $chart['commission_pool']
+            : ($approved['commission_pool'] ?? null);
+        $days = array_key_exists('commission_days', $chart)
+            ? $chart['commission_days']
+            : ($approved['commission_days'] ?? null);
+
         return [
             'has_daily_roi' => true,
             'roi_daily' => $chart['roi_daily'],
@@ -244,7 +254,9 @@ class ClientChartPlanActivation
             'display_daily' => $chart['display_daily'],
             'display_monthly' => $chart['display_monthly'],
             'wait_days' => (int) ($chart['wait_days'] ?? config('deltasupport.client_chart_plan.wait_days', 9)),
-            'level_commission_eligible' => in_array($chart['code'], ['DST-ROI-002', 'DST-TOUR-003'], true),
+            'commission_pool' => $pool,
+            'commission_days' => $days,
+            'level_commission_eligible' => $levelEligible,
             'label' => (string) config('deltasupport.client_chart_plan.version_code', 'client_chart_exact_return_v1'),
             'change_note' => $accrualAuthority
                 ? 'Authorized client-chart exact-return plan for FUTURE purchases only.'

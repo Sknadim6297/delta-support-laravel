@@ -218,6 +218,15 @@ return [
             FILTER_VALIDATE_BOOLEAN
         ),
         /*
+        | Gate for publishing corrected Gold/Premium Level Income plan versions
+        | after chart activation omitted commission_pool/days. Keep false until
+        | written approval. Does not rewrite historical snapshots or credit wallets.
+        */
+        'level_income_correction_authorized' => filter_var(
+            env('DELTASUPPORT_CLIENT_CHART_LEVEL_INCOME_CORRECTION_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        /*
         | Client-confirmed ROI wait for FUTURE purchases under chart plans only.
         | Example: approved 1 Dec → first eligible ROI 10 Dec (approval + 9 days).
         | Does not change package_income.wait_days (legacy 10) used by historical
@@ -225,7 +234,7 @@ return [
         */
         'wait_days' => 9,
         'rounding_policy' => 'exact_cap_final_day',
-        'notes' => 'Proposed initial configuration only — not a permanent hardcoded restriction. Admin may publish other authorized prices/ROI/caps via Package Management. Wait days for chart plans: 9 (legacy global wait remains 10). Accrual dailies: Silver 0.1111, Gold 0.2500, Premium 1.4286, VIP 3.3333, Diamond 17.5439. Display dailies remain marketing illustrations (0.11 / 0.25 / 1.43 / 3.33 / 17.54).',
+        'notes' => 'Proposed initial configuration only — not a permanent hardcoded restriction. Admin may publish other authorized prices/ROI/caps via Package Management. Wait days for chart plans: 9 (legacy global wait remains 10). Accrual dailies: Silver 0.1111, Gold 0.2500, Premium 1.4286, VIP 3.3333, Diamond 17.5439. Display dailies remain marketing illustrations (0.11 / 0.25 / 1.43 / 3.33 / 17.54). Level Income: Gold 0.2400×400, Premium 2.4000×400; Silver/VIP/Diamond ineligible.',
     ],
 
     /*

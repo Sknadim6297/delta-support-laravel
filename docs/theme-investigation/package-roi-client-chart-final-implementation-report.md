@@ -322,11 +322,27 @@ Incidental non-ROI fixes in the same tree: `resources/views/admin/tour-requests/
 
 ---
 
-## 15. Final verdict
+## 15. Client-confirmed wait-day correction (9 days)
+
+| Item | Value |
+|---|---|
+| Legacy / historical default (`package_income.wait_days`) | **10** (unchanged) |
+| Client chart future plans (`client_chart_plan.wait_days`) | **9** |
+| Example | Approved **1 Dec** → first eligible ROI **10 Dec** |
+| Snapshot | New approvals store `package_income_terms.wait_days` + `first_accrual_date` |
+| Historical terms without snapshot | Continue using plan version wait or legacy config **10** |
+| Level Income waits / pools / wallets / scheduler | **Untouched** |
+| Activation gate | Still **disabled** by default |
+
+Additive migration: `2026_11_30_170000_add_package_income_term_wait_snapshot_fields`.
+
+---
+
+## 16. Final verdict
 
 **Local corrected implementation: complete and verified.**  
 Hardcoded Premium catalog price **500** removed; validation is version-aware against authorized plans.  
-Client chart remains **proposed + gated**; Admin can configure authorized prices/ROI/caps without code edits.  
+Client chart remains **proposed + gated**; chart ROI wait is **9 days** for future authorized plans only.  
 Shared plan-cutover locking covers approval, plan auth, income_source switch, and `financial:daily`.  
 63-purchase simulation under the new implementation: **0 entitlement changes**; Premium history stays **2.5000 × 1000**.  
 **Production chart cutover: NO-GO** until §11 approvals and `DELTASUPPORT_CLIENT_CHART_ACTIVATION_AUTHORIZED=true`.  
