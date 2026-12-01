@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Models\AdminActivityLog;
 use App\Models\Member;
 use App\Models\Package;
 use App\Models\PackageIncomeTerm;
@@ -19,6 +20,7 @@ use App\Services\PackageIncomeTermRecorder;
 use App\Support\PackageExactReturn;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -408,6 +410,146 @@ class ClientChartLevelIncomeCorrectionTest extends TestCase
         $this->expectException(\RuntimeException::class);
         app(ClientChartLevelIncomeCorrection::class)
             ->applyFutureOnly($admin, ClientChartLevelIncomeCorrection::CONFIRM);
+    }
+
+    public function test_correction_audit_is_atomic_and_retry_is_idempotent(): void
+    {
+        config([
+            'deltasupport.client_chart_plan.activation_authorized' => true,
+            'deltasupport.client_chart_plan.level_income_correction_authorized' => true,
+        ]);
+        $admin = User::factory()->create(['is_admin' => true]);
+        $this->seedChartPackages();
+        app(ClientChartPlanActivation::class)->activateFutureOnly($admin, ClientChartPlanActivation::CONFIRM);
+
+        // Simulate defective null Level Income pools after chart activation.
+        foreach (ClientChartLevelIncomeCorrection::CORRECTABLE_CODES as $code) {
+            $package = Package::query()->where('code', $code)->firstOrFail();
+            $active = $package->activePlanVersion;
+            $active->forceFill([
+                'commission_pool' => null,
+                'commission_days' => null,
+            ])->save();
+        }
+
+        $versionsBefore = PackagePlanVersion::query()->count();
+        $walletBefore = Member::query()->sum('working_wallet_amount');
+        $roiBefore = Member::query()->sum('roi_wallet_amount');
+
+        AdminActivityLog::creating(function (): void {
+            throw new \RuntimeException('forced audit failure');
+        });
+
+        try {
+            app(ClientChartLevelIncomeCorrection::class)
+                ->applyFutureOnly($admin, ClientChartLevelIncomeCorrection::CONFIRM);
+            $this->fail('Audit failure must roll back plan publication.');
+        } catch (\RuntimeException $exception) {
+            $this->assertStringContainsString('forced audit failure', $exception->getMessage());
+        }
+
+        AdminActivityLog::flushEventListeners();
+        $this->assertSame($versionsBefore, PackagePlanVersion::query()->count());
+        $this->assertSame(0, AdminActivityLog::query()
+            ->where('action', 'client_chart_level_income_plans_corrected_future_only')
+            ->count());
+        foreach (ClientChartLevelIncomeCorrection::CORRECTABLE_CODES as $code) {
+            $active = Package::query()->where('code', $code)->firstOrFail()->activePlanVersion;
+            $this->assertNull($active->commission_pool);
+            $this->assertNull($active->commission_days);
+        }
+
+        $first = app(ClientChartLevelIncomeCorrection::class)
+            ->applyFutureOnly($admin, ClientChartLevelIncomeCorrection::CONFIRM);
+        $this->assertSame(['DST-ROI-002', 'DST-TOUR-003'], $first['corrected']);
+        $versionsAfterFirst = PackagePlanVersion::query()->count();
+        $this->assertSame($versionsBefore + 2, $versionsAfterFirst);
+
+        $action = 'client_chart_level_income_plans_corrected_future_only';
+        $this->assertSame(53, strlen($action));
+        $log = AdminActivityLog::query()->where('action', $action)->firstOrFail();
+        $this->assertSame($action, $log->action);
+        $this->assertSame(1, AdminActivityLog::query()->where('action', $action)->count());
+
+        $second = app(ClientChartLevelIncomeCorrection::class)
+            ->applyFutureOnly($admin, ClientChartLevelIncomeCorrection::CONFIRM);
+        $this->assertSame([], $second['corrected']);
+        $this->assertSame(['DST-ROI-002', 'DST-TOUR-003'], $second['skipped']);
+        $this->assertSame($versionsAfterFirst, PackagePlanVersion::query()->count());
+        $this->assertSame(1, AdminActivityLog::query()->where('action', $action)->count());
+
+        $this->assertSame((string) $walletBefore, (string) Member::query()->sum('working_wallet_amount'));
+        $this->assertSame((string) $roiBefore, (string) Member::query()->sum('roi_wallet_amount'));
+        $this->assertSame(10, (int) config('deltasupport.package_income.wait_days'));
+        $this->assertSame(9, (int) config('deltasupport.client_chart_plan.wait_days'));
+        $this->assertFalse((bool) config('deltasupport.wallet_ledger.enabled'));
+    }
+
+    public function test_missing_audit_recovery_is_idempotent_and_does_not_republish_plans(): void
+    {
+        config(['deltasupport.client_chart_plan.level_income_correction_authorized' => true]);
+        $admin = User::factory()->create(['is_admin' => true]);
+        $this->seedChartPackages();
+
+        // Simulate production: active corrected plans 21/22 already published; audit missing.
+        $gold = Package::query()->where('code', 'DST-ROI-002')->firstOrFail();
+        $premium = Package::query()->where('code', 'DST-TOUR-003')->firstOrFail();
+        foreach ([
+            21 => [$gold, '0.2400', '0.2500', 800],
+            22 => [$premium, '2.4000', '1.4286', 700],
+        ] as $planId => [$package, $pool, $roiDaily, $roiDays]) {
+            DB::table('package_plan_versions')->insert([
+                'id' => $planId,
+                'package_id' => $package->id,
+                'version_number' => 1,
+                'status' => PackagePlanVersion::STATUS_PUBLISHED,
+                'has_daily_roi' => 1,
+                'roi_daily' => $roiDaily,
+                'roi_days' => $roiDays,
+                'commission_pool' => $pool,
+                'commission_days' => 400,
+                'wait_days' => 9,
+                'accrual_authority' => 1,
+                'level_commission_eligible' => 1,
+                'published_at' => now(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            $package->forceFill([
+                'income_source' => Package::INCOME_SOURCE_DATABASE,
+                'roi_eligible' => true,
+                'level_commission_eligible' => true,
+                'active_plan_version_id' => $planId,
+            ])->save();
+        }
+
+        $this->assertFalse(app(ClientChartLevelIncomeCorrection::class)->correctionAuditExists());
+        $versionsBefore = PackagePlanVersion::query()->count();
+        $ledgerBefore = WalletLedgerEntry::query()->count();
+
+        $first = app(ClientChartLevelIncomeCorrection::class)
+            ->recoverMissingAudit($admin, ClientChartLevelIncomeCorrection::CONFIRM);
+        $this->assertTrue($first['recovered']);
+        $this->assertFalse($first['already_present']);
+        $this->assertSame([21, 22], $first['active_plan_ids']);
+        $this->assertSame(1, AdminActivityLog::query()
+            ->where('action', ClientChartLevelIncomeCorrection::AUDIT_ACTION)
+            ->count());
+
+        $second = app(ClientChartLevelIncomeCorrection::class)
+            ->recoverMissingAudit($admin, ClientChartLevelIncomeCorrection::CONFIRM);
+        $this->assertFalse($second['recovered']);
+        $this->assertTrue($second['already_present']);
+        $this->assertSame(1, AdminActivityLog::query()
+            ->where('action', ClientChartLevelIncomeCorrection::AUDIT_ACTION)
+            ->count());
+
+        $this->assertSame($versionsBefore, PackagePlanVersion::query()->count());
+        $this->assertSame(21, (int) $gold->fresh()->active_plan_version_id);
+        $this->assertSame(22, (int) $premium->fresh()->active_plan_version_id);
+        $this->assertSame($ledgerBefore, WalletLedgerEntry::query()->count());
+        $this->assertSame(10, (int) config('deltasupport.package_income.wait_days'));
+        $this->assertSame(9, (int) config('deltasupport.client_chart_plan.wait_days'));
     }
 
     public function test_commission_duration_window_is_400_days(): void

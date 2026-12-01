@@ -28,11 +28,23 @@ class ClientChartLevelIncomeCorrection
 {
     public const CONFIRM = 'correct-client-chart-level-income-plans';
 
+    public const AUDIT_ACTION = 'client_chart_level_income_plans_corrected_future_only';
+
+    public const AUDIT_SUBJECT = 'client_chart_level_income_correction_v1';
+
     /** @var list<string> */
     public const CORRECTABLE_CODES = ['DST-ROI-002', 'DST-TOUR-003'];
 
     /** @var list<string> */
     public const LEVEL_INELIGIBLE_CODES = ['DST-TOUR-001', 'DST-TOUR-004', 'DST-TOUR-005'];
+
+    /**
+     * Production Gold/Premium plan versions already corrected before the audit row failed.
+     * Recovery must not republish these.
+     *
+     * @var list<int>
+     */
+    public const PRODUCTION_CORRECTED_PLAN_IDS = [21, 22];
 
     public function __construct(
         private readonly PackagePlanAdministration $plans,
@@ -111,10 +123,11 @@ class ClientChartLevelIncomeCorrection
         $ledgerBefore = WalletLedgerEntry::query()->count();
         $corrected = [];
         $applied = [];
+        $skipped = [];
         $planLocks = $this->businessDateLock->acquirePackagePlanGuard('correct client chart level income plans');
 
         try {
-            DB::transaction(function () use ($admin, &$corrected, &$applied): void {
+            DB::transaction(function () use ($admin, &$corrected, &$applied, &$skipped): void {
                 foreach (self::CORRECTABLE_CODES as $code) {
                     $package = Package::query()->where('code', $code)->lockForUpdate()->first();
                     if ($package === null) {
@@ -136,6 +149,25 @@ class ClientChartLevelIncomeCorrection
                     $approved = PackageExactReturn::approvedLevelCommission($code);
                     if ($approved === null) {
                         throw new RuntimeException($code.' has no approved Level Income definition. No change was kept.');
+                    }
+
+                    // Idempotent retry: already-corrected active plans are left unchanged.
+                    if (! $this->activeNeedsLevelIncomeCorrection($active, $approved)) {
+                        $skipped[] = $code;
+                        $applied[] = [
+                            'key' => $code.'.level_income_plan',
+                            'before_plan_id' => $active->id,
+                            'after_plan_id' => $active->id,
+                            'commission_pool' => $approved['commission_pool'],
+                            'commission_days' => $approved['commission_days'],
+                            'roi_daily' => bcadd((string) $active->roi_daily, '0', 4),
+                            'roi_days' => (int) $active->roi_days,
+                            'wait_days' => $active->wait_days !== null
+                                ? (int) $active->wait_days
+                                : (int) config('deltasupport.client_chart_plan.wait_days', 9),
+                            'skipped' => true,
+                        ];
+                        continue;
                     }
 
                     $payload = $this->correctedPayloadFromActivePlan($active, $approved, $code);
@@ -163,6 +195,7 @@ class ClientChartLevelIncomeCorrection
                         'wait_days' => $active->wait_days !== null
                             ? (int) $active->wait_days
                             : (int) config('deltasupport.client_chart_plan.wait_days', 9),
+                        'skipped' => false,
                     ];
                 }
 
@@ -185,6 +218,12 @@ class ClientChartLevelIncomeCorrection
                         );
                     }
                 }
+
+                // Audit stays inside the same transaction as plan publish.
+                // Skip duplicate logs when a prior run already recorded the correction.
+                if ($corrected !== [] || ($skipped !== [] && ! $this->correctionAuditExists())) {
+                    $this->writeCorrectionAudit($admin, $corrected, $skipped, $applied);
+                }
             });
         } catch (Throwable $e) {
             Log::error('Client chart Level Income correction failed: '.$e->getMessage());
@@ -197,24 +236,170 @@ class ClientChartLevelIncomeCorrection
             throw new RuntimeException('Wallet ledger changed during Level Income correction. Investigate immediately.');
         }
 
-        AdminActivityLog::query()->create([
-            'user_id' => $admin->id,
-            'action' => 'client_chart_level_income_plans_corrected_future_only',
-            'subject' => 'client_chart_level_income_correction_v1',
-            'format' => null,
-            'scope' => 'admin',
-            'filters' => [
-                'corrected' => $corrected,
-                'applied' => $applied,
-                'note' => 'Future purchases only. Historical snapshots unchanged. Remediation not applied.',
-            ],
-            'row_count' => count($corrected),
-        ]);
-
         return [
             'corrected' => $corrected,
+            'skipped' => $skipped,
             'applied' => $applied,
+            'audit_recovered' => false,
         ];
+    }
+
+    /**
+     * Write the missing admin audit when Gold/Premium active plans are already corrected.
+     * Never republishes plan versions. Never credits wallets. Never remediates history.
+     *
+     * @param  list<int>|null  $expectedPlanIds  Production expects [21, 22]; null skips the id check.
+     * @return array{recovered: bool, already_present: bool, applied: list<array<string, mixed>>}
+     */
+    public function recoverMissingAudit(User $admin, string $confirmToken, ?array $expectedPlanIds = self::PRODUCTION_CORRECTED_PLAN_IDS): array
+    {
+        if ($confirmToken !== self::CONFIRM) {
+            throw new RuntimeException('Confirm token mismatch. No audit recovery was applied.');
+        }
+        if (! (bool) config('deltasupport.client_chart_plan.level_income_correction_authorized', false)) {
+            throw new RuntimeException(
+                'Client chart Level Income correction is not authorized. No audit recovery was applied.'
+            );
+        }
+
+        $ledgerBefore = WalletLedgerEntry::query()->count();
+        $planCountBefore = PackagePlanVersion::query()->count();
+        $applied = [];
+        $activeIds = [];
+
+        foreach (self::CORRECTABLE_CODES as $code) {
+            $package = Package::query()->where('code', $code)->first();
+            if ($package === null) {
+                throw new RuntimeException('Package '.$code.' is missing. No audit recovery was applied.');
+            }
+            $active = $package->activePlanVersion;
+            if ($active === null) {
+                throw new RuntimeException($code.' has no active plan. No audit recovery was applied.');
+            }
+            $approved = PackageExactReturn::approvedLevelCommission($code);
+            if ($approved === null) {
+                throw new RuntimeException($code.' has no approved Level Income definition. No audit recovery was applied.');
+            }
+            if ($this->activeNeedsLevelIncomeCorrection($active, $approved)) {
+                throw new RuntimeException(
+                    $code.' active plan '.$active->id.' is not already corrected. No audit recovery was applied; use the full correction path instead of recovery.'
+                );
+            }
+            $activeIds[] = (int) $active->id;
+            $applied[] = [
+                'key' => $code.'.level_income_plan',
+                'before_plan_id' => $active->id,
+                'after_plan_id' => $active->id,
+                'commission_pool' => $approved['commission_pool'],
+                'commission_days' => $approved['commission_days'],
+                'roi_daily' => bcadd((string) $active->roi_daily, '0', 4),
+                'roi_days' => (int) $active->roi_days,
+                'wait_days' => $active->wait_days !== null
+                    ? (int) $active->wait_days
+                    : (int) config('deltasupport.client_chart_plan.wait_days', 9),
+                'skipped' => true,
+                'audit_recovery' => true,
+            ];
+        }
+
+        if ($expectedPlanIds !== null) {
+            sort($activeIds);
+            $expected = $expectedPlanIds;
+            sort($expected);
+            if ($activeIds !== $expected) {
+                throw new RuntimeException(
+                    'Active corrected plan ids '.implode(',', $activeIds)
+                    .' do not match expected '.implode(',', $expected)
+                    .'. No audit recovery was applied.'
+                );
+            }
+        }
+
+        if ($this->correctionAuditExists()) {
+            return [
+                'recovered' => false,
+                'already_present' => true,
+                'applied' => $applied,
+                'active_plan_ids' => $activeIds,
+            ];
+        }
+
+        DB::transaction(function () use ($admin, $applied, $activeIds): void {
+            // Re-check under lock so concurrent recovery cannot insert twice.
+            if ($this->correctionAuditExists()) {
+                return;
+            }
+            foreach (self::CORRECTABLE_CODES as $code) {
+                Package::query()->where('code', $code)->lockForUpdate()->firstOrFail();
+            }
+            $this->writeCorrectionAudit($admin, [], self::CORRECTABLE_CODES, $applied, [
+                'audit_recovery' => true,
+                'active_plan_ids' => $activeIds,
+                'note' => 'Audit recovery only. Existing corrected active plans were not republished. Historical snapshots unchanged. Remediation not applied.',
+            ]);
+        });
+
+        if (PackagePlanVersion::query()->count() !== $planCountBefore) {
+            throw new RuntimeException('Plan versions changed during audit recovery. Investigate immediately.');
+        }
+        if (WalletLedgerEntry::query()->count() !== $ledgerBefore) {
+            throw new RuntimeException('Wallet ledger changed during audit recovery. Investigate immediately.');
+        }
+
+        return [
+            'recovered' => true,
+            'already_present' => false,
+            'applied' => $applied,
+            'active_plan_ids' => $activeIds,
+        ];
+    }
+
+    public function correctionAuditExists(): bool
+    {
+        return AdminActivityLog::query()->where('action', self::AUDIT_ACTION)->exists();
+    }
+
+    /**
+     * @param  list<string>  $corrected
+     * @param  list<string>  $skipped
+     * @param  list<array<string, mixed>>  $applied
+     * @param  array<string, mixed>  $extraFilters
+     */
+    private function writeCorrectionAudit(
+        User $admin,
+        array $corrected,
+        array $skipped,
+        array $applied,
+        array $extraFilters = []
+    ): void {
+        AdminActivityLog::query()->create([
+            'user_id' => $admin->id,
+            'action' => self::AUDIT_ACTION,
+            'subject' => self::AUDIT_SUBJECT,
+            'format' => null,
+            'scope' => 'admin',
+            'filters' => array_merge([
+                'corrected' => $corrected,
+                'skipped' => $skipped,
+                'applied' => $applied,
+                'note' => 'Future purchases only. Historical snapshots unchanged. Remediation not applied.',
+            ], $extraFilters),
+            'row_count' => count($corrected) + count($skipped),
+        ]);
+    }
+
+    /**
+     * @param  array{commission_pool: string, commission_days: int}  $approved
+     */
+    private function activeNeedsLevelIncomeCorrection(PackagePlanVersion $active, array $approved): bool
+    {
+        if ($active->commission_pool === null || $active->commission_days === null) {
+            return true;
+        }
+
+        return bccomp(bcadd((string) $active->commission_pool, '0', 4), $approved['commission_pool'], 4) !== 0
+            || (int) $active->commission_days !== (int) $approved['commission_days']
+            || ! (bool) $active->level_commission_eligible;
     }
 
     /**

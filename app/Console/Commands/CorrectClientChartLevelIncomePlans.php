@@ -16,15 +16,17 @@ class CorrectClientChartLevelIncomePlans extends Command
 {
     protected $signature = 'financial:correct-client-chart-level-income-plans
         {--preview : Show proposed correction without mutating}
+        {--recover-audit-only : Write the missing admin audit when plans are already corrected; never republish}
         {--confirm= : Must equal correct-client-chart-level-income-plans}
         {--force-admin= : Admin user id}';
 
-    protected $description = 'Publish corrected Gold/Premium Level Income plan versions for FUTURE purchases only (gated).';
+    protected $description = 'Publish corrected Gold/Premium Level Income plan versions for FUTURE purchases only (gated), or recover a missing audit row.';
 
     public function handle(ClientChartLevelIncomeCorrection $correction): int
     {
         if ($this->option('preview') || ! $this->option('confirm')) {
             $preview = $correction->preview();
+            $preview['audit_exists'] = $correction->correctionAuditExists();
             $this->line(json_encode($preview, JSON_PRETTY_PRINT));
             if (! $this->option('confirm')) {
                 $this->warn(
@@ -48,6 +50,19 @@ class CorrectClientChartLevelIncomePlans extends Command
         }
 
         try {
+            if ($this->option('recover-audit-only')) {
+                $result = $correction->recoverMissingAudit($admin, (string) $this->option('confirm'));
+                $this->line(json_encode($result, JSON_PRETTY_PRINT));
+                if ($result['already_present']) {
+                    $this->info('Audit already present. No plan was republished.');
+                } else {
+                    $this->info('Missing audit recovered. Active plans were not republished.');
+                }
+                $this->warn('Historical snapshots and wallets were not changed. Remediation was not applied.');
+
+                return self::SUCCESS;
+            }
+
             $result = $correction->applyFutureOnly($admin, (string) $this->option('confirm'));
         } catch (RuntimeException $e) {
             $this->error($e->getMessage());
@@ -59,7 +74,10 @@ class CorrectClientChartLevelIncomePlans extends Command
             return self::FAILURE;
         }
 
-        $this->info('Corrected for future purchases: '.implode(', ', $result['corrected']));
+        $this->info('Corrected for future purchases: '.implode(', ', $result['corrected'] ?: ['(none)']));
+        if (($result['skipped'] ?? []) !== []) {
+            $this->info('Already corrected (not republished): '.implode(', ', $result['skipped']));
+        }
         $this->warn('Historical snapshots were not rewritten. Purchase remediation remains preview-only.');
 
         return self::SUCCESS;
