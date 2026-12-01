@@ -16,6 +16,7 @@ class MemberRegistrationService
     public function __construct(
         private readonly ?SponsorChain $sponsors = null,
         private readonly ?MemberEmailAccountPolicy $emailPolicy = null,
+        private readonly ?MemberPhoneAccountPolicy $phonePolicy = null,
     ) {
     }
 
@@ -27,12 +28,6 @@ class MemberRegistrationService
     public function register(array $input, array $options = []): array
     {
         $mobile = trim((string) ($input['mobile_no'] ?? ''));
-        if (Member::query()->where('mobile_no', $mobile)->count() >= 3) {
-            throw ValidationException::withMessages([
-                'mobile_no' => 'This mobile number has already been used 3 times.',
-            ]);
-        }
-
         $sponsor = $this->sponsor($input, $options);
         $temporaryPassword = ($options['generate_password'] ?? false) ? Str::random(12) : null;
         $password = $temporaryPassword ?? (filled($input['password'] ?? null) ? (string) $input['password'] : null);
@@ -123,10 +118,14 @@ class MemberRegistrationService
         for ($attempt = 0; $attempt < 5; $attempt++) {
             try {
                 return DB::transaction(function () use ($attributes): Member {
-                    $policy = $this->emailPolicy ?? new MemberEmailAccountPolicy;
-                    $attributes['email'] = $policy->normalize((string) $attributes['email']);
+                    $emailPolicy = $this->emailPolicy ?? new MemberEmailAccountPolicy;
+                    $phonePolicy = $this->phonePolicy ?? new MemberPhoneAccountPolicy;
+                    $attributes['email'] = $emailPolicy->normalize((string) $attributes['email']);
                     $attributes['normalized_email'] = $attributes['email'];
-                    $policy->lockAndAssertAvailable($attributes['email']);
+                    $attributes['mobile_no'] = trim((string) $attributes['mobile_no']);
+                    $attributes['normalized_mobile'] = $phonePolicy->normalize($attributes['mobile_no']) ?: null;
+                    $emailPolicy->lockAndAssertAvailable($attributes['email']);
+                    $phonePolicy->lockAndAssertAvailable($attributes['mobile_no']);
                     $attributes['member_id'] = $this->nextMemberId();
 
                     return Member::query()->create($attributes);

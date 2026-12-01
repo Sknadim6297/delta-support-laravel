@@ -10,6 +10,7 @@ use App\Services\MailDeliveryNotice;
 use App\Services\MemberPasswordSetupMailer;
 use App\Services\MemberRegistrationService;
 use App\Services\MemberEmailAccountPolicy;
+use App\Services\MemberPhoneAccountPolicy;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -100,7 +101,7 @@ class PublicMemberAuthController extends Controller
         $validated = $request->validate([
             'member_name' => Member::nameRules(),
             'sponsor_id' => ['required', 'string'],
-            'mobile_no' => ['required', 'string', 'regex:/^[0-9+\-\s]+$/', 'min:10', 'max:15'],
+            'mobile_no' => ['required', 'string', 'regex:/^[0-9+\-\s]+$/', 'min:10', 'max:15', app(MemberPhoneAccountPolicy::class)->validationRule()],
             'email' => ['required', 'email', app(MemberEmailAccountPolicy::class)->validationRule()],
         ]);
 

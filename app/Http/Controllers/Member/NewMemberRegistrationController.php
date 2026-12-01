@@ -12,6 +12,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use App\Services\MemberEmailAccountPolicy;
+use App\Services\MemberPhoneAccountPolicy;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
@@ -67,7 +68,7 @@ class NewMemberRegistrationController extends Controller
             'member_name' => Member::nameRules(),
             'sponsor_id' => ['required', 'string', Rule::in([$currentMember->member_id])],
             'email' => ['required', 'email', app(MemberEmailAccountPolicy::class)->validationRule()],
-            'mobile_no' => ['required', 'string', 'regex:/^[0-9+\-\s]+$/', 'min:10', 'max:15'],
+            'mobile_no' => ['required', 'string', 'regex:/^[0-9+\-\s]+$/', 'min:10', 'max:15', app(MemberPhoneAccountPolicy::class)->validationRule()],
             'wallet_address' => ['nullable', 'string', 'max:255'],
             'password' => ['nullable', 'string', 'min:6', 'confirmed'],
         ], [

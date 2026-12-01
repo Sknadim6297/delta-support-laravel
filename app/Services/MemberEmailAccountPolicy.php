@@ -40,18 +40,20 @@ class MemberEmailAccountPolicy
             return;
         }
 
-        $count = $this->count($normalized);
         if ($exceptMemberId !== null) {
-            $count -= DB::table('members')
-                ->where('member_id', $exceptMemberId)
-                ->where(function ($query) use ($normalized): void {
-                    $query->where('normalized_email', $normalized)
-                        ->orWhereRaw('LOWER(TRIM(email)) = ?', [$normalized]);
-                })
-                ->count();
+            $existing = DB::table('members')->where('member_id', $exceptMemberId)->first();
+            if ($existing !== null) {
+                $existingNormalized = filled($existing->normalized_email ?? null)
+                    ? $this->normalize((string) $existing->normalized_email)
+                    : $this->normalize((string) $existing->email);
+                // Keep existing contact even when historical cohort already exceeds the limit.
+                if ($existingNormalized === $normalized) {
+                    return;
+                }
+            }
         }
 
-        if ($count >= self::LIMIT) {
+        if ($this->count($normalized) >= self::LIMIT) {
             throw ValidationException::withMessages([
                 'email' => 'This email address has already reached the maximum limit of 5 member accounts.',
             ]);

@@ -179,8 +179,9 @@ class MemberProfileUpdateTest extends TestCase
     {
         $this->signIn();
         $member = $this->member();
+        $member->forceFill(['mobile_no' => '9000000001', 'normalized_mobile' => '9000000001'])->save();
 
-        foreach (range(1, 3) as $index) {
+        foreach (range(1, 5) as $index) {
             Member::create([
                 'member_id' => 'ST10000' . (1 + $index),
                 'sponsor_id' => 'ST666666',
@@ -200,7 +201,9 @@ class MemberProfileUpdateTest extends TestCase
             'mobile_no' => '9876543210',
             'pan_card_no' => 'ABCDE1234F',
             'email' => 'rahul@example.com',
-        ])->assertSessionHasErrors(['mobile_no']);
+        ])->assertSessionHasErrors([
+            'mobile_no' => 'This phone number has already reached the maximum limit of 5 member accounts.',
+        ]);
 
         $this->post(route('admin.members.update-member'), [
             'member_id' => $member->member_id,
@@ -214,6 +217,7 @@ class MemberProfileUpdateTest extends TestCase
         $this->assertDatabaseHas('members', [
             'member_id' => $member->member_id,
             'member_name' => 'Rahul Das',
+            'mobile_no' => '9000000001',
             'pan_card_no' => 'ABCDE1234F',
         ]);
     }

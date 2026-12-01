@@ -14,11 +14,13 @@ use App\Services\MemberPasswordSetupMailer;
 use App\Services\MemberRegistrationService;
 use App\Services\RankService;
 use App\Services\MemberEmailAccountPolicy;
+use App\Services\MemberPhoneAccountPolicy;
 use App\Services\Rewards\TeamBusinessCalculationService;
 use App\Services\MemberFundSummary;
 use App\Models\WalletLedgerEntry;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -70,7 +72,7 @@ class MemberController extends Controller
 
     protected function normalizePhone(string $phone): string
     {
-        return preg_replace('/[^0-9]/', '', $phone) ?? '';
+        return app(MemberPhoneAccountPolicy::class)->normalize($phone);
     }
 
     protected function normalizeMemberName(string $memberName): string
@@ -522,7 +524,9 @@ class MemberController extends Controller
             'member_name' => Member::nameRules(),
             'sponsor_id' => ['nullable', 'string'],
             'wallet_address' => ['nullable', 'string', 'max:255'],
-            'mobile_no' => ['required', 'string', 'regex:/^[0-9+\-\s]+$/', 'min:10', 'max:15'],
+            'mobile_no' => $member
+                ? ['required', 'string', 'regex:/^[0-9+\-\s]+$/', 'min:10', 'max:15', app(MemberPhoneAccountPolicy::class)->validationRule($member->member_id)]
+                : ['required', 'string', 'regex:/^[0-9+\-\s]+$/', 'min:10', 'max:15', app(MemberPhoneAccountPolicy::class)->validationRule()],
             'email' => $member
                 ? ['required', 'email', app(MemberEmailAccountPolicy::class)->validationRule($member->member_id)]
                 : ['required', 'email', app(MemberEmailAccountPolicy::class)->validationRule()],
@@ -606,6 +610,7 @@ class MemberController extends Controller
             'package_status' => $packageDisplay['badge'],
             'package_lines' => $packageDisplay['lines'],
             'email_account_count' => app(MemberEmailAccountPolicy::class)->count((string) $member->email),
+            'phone_account_count' => app(MemberPhoneAccountPolicy::class)->count((string) $member->mobile_no),
             'fund_summary' => $fundSummary,
             'wallet_transactions' => $walletTransactions->map(fn (WalletLedgerEntry $entry): array => [
                 'reference' => $entry->reference,
@@ -758,33 +763,28 @@ class MemberController extends Controller
         }
 
         $validated = $request->validate($this->memberValidationRules($member));
-        app(MemberEmailAccountPolicy::class)->lockAndAssertAvailable(
-            (string) $validated['email'],
-            $member->member_id,
-        );
-
+        $email = mb_strtolower(trim((string) $validated['email']), 'UTF-8');
         $mobileNoValue = trim((string) $validated['mobile_no']);
-        $mobileCount = Member::where('mobile_no', $mobileNoValue)
-            ->whereKeyNot($member->id)
-            ->count();
 
-        if ($mobileCount >= 3) {
-            return back()->withErrors(['mobile_no' => 'This mobile number has already been used 3 times.'])->withInput();
-        }
+        DB::transaction(function () use ($member, $email, $mobileNoValue, $validated, $request): void {
+            app(MemberEmailAccountPolicy::class)->lockAndAssertAvailable($email, $member->member_id);
+            app(MemberPhoneAccountPolicy::class)->lockAndAssertAvailable($mobileNoValue, $member->member_id);
 
-        $memberData = [
-            'member_name' => $validated['member_name'],
-            'wallet_address' => $validated['wallet_address'] ?? null,
-            'mobile_no' => $validated['mobile_no'],
-            'email' => mb_strtolower(trim((string) $validated['email']), 'UTF-8'),
-            'normalized_email' => mb_strtolower(trim((string) $validated['email']), 'UTF-8'),
-        ];
+            $memberData = [
+                'member_name' => $validated['member_name'],
+                'wallet_address' => $validated['wallet_address'] ?? null,
+                'mobile_no' => $mobileNoValue,
+                'normalized_mobile' => app(MemberPhoneAccountPolicy::class)->normalize($mobileNoValue) ?: null,
+                'email' => $email,
+                'normalized_email' => $email,
+            ];
 
-        if ($request->filled('password')) {
-            $memberData['password'] = bcrypt($validated['password']);
-        }
+            if ($request->filled('password')) {
+                $memberData['password'] = bcrypt($validated['password']);
+            }
 
-        $member->update($memberData);
+            $member->update($memberData);
+        });
 
         return redirect()->route('admin.members.update', ['member_id' => $member->member_id])
             ->with('success', 'Member profile updated successfully.');

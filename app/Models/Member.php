@@ -18,13 +18,23 @@ class Member extends Model
             if ($email !== '' && \Illuminate\Support\Facades\Schema::hasTable('member_email_account_locks')) {
                 app(\App\Services\MemberEmailAccountPolicy::class)->lockAndAssertAvailable($email);
             }
+            $mobile = is_string($member->mobile_no) ? trim($member->mobile_no) : '';
+            if ($mobile !== '' && \Illuminate\Support\Facades\Schema::hasTable('member_phone_account_locks')) {
+                app(\App\Services\MemberPhoneAccountPolicy::class)->lockAndAssertAvailable($mobile);
+            }
             $member->email = mb_strtolower($email, 'UTF-8');
             $member->normalized_email = mb_strtolower($email, 'UTF-8');
+            $member->mobile_no = $mobile;
+            $member->normalized_mobile = app(\App\Services\MemberPhoneAccountPolicy::class)->normalize($mobile) ?: null;
         });
         static::saving(function (self $member): void {
             if (is_string($member->email)) {
                 $member->email = mb_strtolower(trim($member->email), 'UTF-8');
                 $member->normalized_email = mb_strtolower(trim($member->email), 'UTF-8');
+            }
+            if (is_string($member->mobile_no)) {
+                $member->mobile_no = trim($member->mobile_no);
+                $member->normalized_mobile = app(\App\Services\MemberPhoneAccountPolicy::class)->normalize($member->mobile_no) ?: null;
             }
         });
     }
@@ -55,6 +65,7 @@ class Member extends Model
         'working_wallet_amount',
         'roi_wallet_amount',
         'mobile_no',
+        'normalized_mobile',
         'pan_card_no',
         'email',
         'normalized_email',

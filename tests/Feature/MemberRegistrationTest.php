@@ -98,7 +98,7 @@ class MemberRegistrationTest extends TestCase
         ]);
     }
 
-    public function test_inactive_member_list_hides_pan_and_mobile_number_reuse_is_limited_to_three_times(): void
+    public function test_inactive_member_list_hides_pan_and_mobile_number_reuse_is_limited_to_five_times(): void
     {
         User::factory()->create([
             'name' => 'Admin',
@@ -112,9 +112,9 @@ class MemberRegistrationTest extends TestCase
             ->assertOk()
             ->assertDontSeeText('PAN Card Number');
 
-        $validMemberNames = ['Member One', 'Member Two', 'Member Three'];
+        $validMemberNames = ['Member One', 'Member Two', 'Member Three', 'Member Four', 'Member Five'];
 
-        foreach (range(1, 3) as $index) {
+        foreach (range(1, 5) as $index) {
             $this->post('/admin/members/store', [
                 'member_name' => $validMemberNames[$index - 1],
                 'wallet_address' => '0xabc',
@@ -124,11 +124,13 @@ class MemberRegistrationTest extends TestCase
         }
 
         $this->post('/admin/members/store', [
-            'member_name' => 'Member Four',
+            'member_name' => 'Member Six',
             'wallet_address' => '0xabc',
             'mobile_no' => '9876543210',
-            'email' => 'member4@example.com',
-        ])->assertSessionHasErrors(['mobile_no']);
+            'email' => 'member6@example.com',
+        ])->assertSessionHasErrors([
+            'mobile_no' => 'This phone number has already reached the maximum limit of 5 member accounts.',
+        ]);
 
         $this->get('/admin/members/inactive')
             ->assertOk()
