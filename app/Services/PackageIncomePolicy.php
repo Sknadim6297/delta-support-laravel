@@ -51,13 +51,20 @@ class PackageIncomePolicy
     public function levelSourceEligible(PackagePurchase $purchase, ?Package $package): bool
     {
         $definition = $this->definitionForPurchase($purchase);
+        if (! $this->approved($purchase)
+            || $definition === null
+            || $definition['commission_pool'] === null
+            || $definition['commission_days'] === null
+            || $definition['commission_days'] <= 0) {
+            return false;
+        }
 
-        return $this->approved($purchase)
-            && (bool) $package?->level_commission_eligible
-            && $definition !== null
-            && $definition['commission_pool'] !== null
-            && $definition['commission_days'] !== null
-            && $definition['commission_days'] > 0;
+        // Audited entitlement overlays restore Level Income for verified Gold/Premium purchases.
+        if (! empty($definition['level_income_corrected'])) {
+            return true;
+        }
+
+        return (bool) $package?->level_commission_eligible;
     }
 
     public function qualifiesAsDirect(PackagePurchase $purchase, ?Package $package): bool

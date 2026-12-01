@@ -34,6 +34,8 @@ class PackageIncomeDefinitionResolver
 
     public const SOURCE_DATABASE = 'database_plan_version';
 
+    public const SOURCE_ENTITLEMENT_CORRECTION = 'level_income_entitlement_correction';
+
     /**
      * @return array{roi_daily: string, roi_days: int, commission_pool: ?string, commission_days: ?int, source: string, package_plan_version_id: ?int}|null
      */
@@ -105,20 +107,19 @@ class PackageIncomeDefinitionResolver
      */
     public function forPurchase(PackagePurchase $purchase): ?array
     {
+        $definition = null;
         $term = $this->incomeTermRow($purchase);
         if ($term !== null) {
-            $fromTerm = $this->definitionFromIncomeTerm($term);
-            if ($fromTerm !== null) {
-                return $fromTerm;
-            }
+            $definition = $this->definitionFromIncomeTerm($term);
         }
 
-        if (Schema::hasColumn('package_purchases', 'package_plan_version_id')
+        if ($definition === null
+            && Schema::hasColumn('package_purchases', 'package_plan_version_id')
             && $purchase->package_plan_version_id) {
             $version = PackagePlanVersion::query()->find($purchase->package_plan_version_id);
-            $definition = $version?->asIncomeDefinition();
-            if ($definition !== null) {
-                return $definition + [
+            $fromVersion = $version?->asIncomeDefinition();
+            if ($fromVersion !== null) {
+                $definition = $fromVersion + [
                     'source' => self::SOURCE_PURCHASE_VERSION,
                     'package_plan_version_id' => $version->id,
                 ];
@@ -127,20 +128,49 @@ class PackageIncomeDefinitionResolver
 
         // Income-term row exists but ROI fields are empty/invalid: locked without ROI.
         // Do not inherit a later catalog authorization.
-        if ($term !== null) {
+        if ($definition === null && $term !== null) {
             return null;
         }
 
-        // No term and no linked version: only legacy config codes (historical GOLD/PREMIUM).
-        $legacy = $this->legacyConfig((string) $purchase->package_code);
-        if ($legacy !== null) {
-            return $legacy + [
-                'source' => self::SOURCE_LEGACY_CONFIG,
-                'package_plan_version_id' => null,
-            ];
+        if ($definition === null) {
+            // No term and no linked version: only legacy config codes (historical GOLD/PREMIUM).
+            $legacy = $this->legacyConfig((string) $purchase->package_code);
+            if ($legacy !== null) {
+                $definition = $legacy + [
+                    'source' => self::SOURCE_LEGACY_CONFIG,
+                    'package_plan_version_id' => null,
+                ];
+            }
         }
 
-        return null;
+        return $definition === null ? null : $this->applyLevelIncomeEntitlementCorrection($purchase, $definition);
+    }
+
+    /**
+     * Overlay audited Level Income entitlement corrections without rewriting term rows.
+     *
+     * @param  array<string, mixed>  $definition
+     * @return array<string, mixed>
+     */
+    private function applyLevelIncomeEntitlementCorrection(PackagePurchase $purchase, array $definition): array
+    {
+        if (! Schema::hasTable('package_level_income_entitlement_corrections')) {
+            return $definition;
+        }
+
+        $correction = \App\Models\PackageLevelIncomeEntitlementCorrection::query()
+            ->where('package_purchase_id', $purchase->id)
+            ->first();
+        if ($correction === null) {
+            return $definition;
+        }
+
+        $definition['commission_pool'] = bcadd((string) $correction->commission_pool, '0', 4);
+        $definition['commission_days'] = (int) $correction->commission_days;
+        $definition['level_income_corrected'] = true;
+        $definition['source'] = self::SOURCE_ENTITLEMENT_CORRECTION;
+
+        return $definition;
     }
 
     /**

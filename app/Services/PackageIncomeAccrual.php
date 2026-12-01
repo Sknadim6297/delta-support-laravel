@@ -909,9 +909,7 @@ class PackageIncomeAccrual
             return false;
         }
 
-        $opening = bcadd((string) ($member->working_wallet_amount ?? '0'), '0', 4);
-        $closing = bcadd($opening, $row['amount'], 4);
-        $member->working_wallet_amount = $closing;
+        $movement = app(SpendableWallet::class)->credit($member, (string) $row['amount']);
         $member->save();
         DB::table('package_level_accruals')->where('id', $accrualId)->update([
             'status' => 'accrued',
@@ -926,8 +924,8 @@ class PackageIncomeAccrual
             $row['reference'],
             $reason,
             (int) $row['purchase_id'],
-            $opening,
-            $closing
+            $movement['opening'],
+            $movement['closing']
         );
 
         return true;

@@ -239,6 +239,19 @@ return [
             FILTER_VALIDATE_BOOLEAN
         ),
         /*
+        | Separate gates for purchase remediation after chart Level Income omission.
+        | Entitlement overlays do not rewrite immutable term rows or credit wallets.
+        | Missed-income posting stays off until its own written approval.
+        */
+        'level_income_entitlement_correction_authorized' => filter_var(
+            env('DELTASUPPORT_LEVEL_INCOME_ENTITLEMENT_CORRECTION_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        'level_income_missed_posting_authorized' => filter_var(
+            env('DELTASUPPORT_LEVEL_INCOME_MISSED_POSTING_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        /*
         | Client-confirmed ROI wait for FUTURE purchases under chart plans only.
         | Example: approved 1 Dec → first eligible ROI 10 Dec (approval + 9 days).
         | Does not change package_income.wait_days (legacy 10) used by historical
