@@ -3,60 +3,17 @@
 $vipCommissionDays = 400;
 
 return [
-    /*
-    | Inherited investment, wallet transfer, and commission edits stay in the
-    | codebase. They are closed in the running application until a later phase
-    | explicitly enables them. Tests turn this on so existing coverage still runs.
-    */
     'legacy_financial_actions' => filter_var(env('LEGACY_FINANCIAL_ACTIONS', false), FILTER_VALIDATE_BOOLEAN),
-
-    /*
-    | Admin/Member panel shell theme. Panel V2 is the only supported shell.
-    | Legacy Lux rollback is via git tag t4-pre-legacy-removal (not a runtime toggle).
-    */
     'panel_theme' => 'v2',
-
-    /*
-    | Temporarily hide Sub-Admin Management from the admin sidebar.
-    | Routes/backend remain available for Main Admin via direct URL when needed.
-    | Set DELTASUPPORT_SUB_ADMIN_NAV_VISIBLE=true to show the menu again.
-    */
     'sub_admin_nav_visible' => filter_var(env('DELTASUPPORT_SUB_ADMIN_NAV_VISIBLE', false), FILTER_VALIDATE_BOOLEAN),
 
-    /*
-    | The only database financial:arm may accept. An empty value refuses every database.
-    | Setting this name does not arm posting.
-    */
     'financial_approved_database' => env('FINANCIAL_APPROVED_DATABASE', ''),
-
-    /*
-    | The web Root Admin seal accepts only this schema name.
-    | Uploading a seal does not create the admin and does not arm posting.
-    */
     'admin_bootstrap_database' => 'Delta_support_db',
 
     'report_timezone' => 'Asia/Kolkata',
 
     'report_pdf_row_limit' => 500,
-
-    /*
-    | Package ROI and 20-level commission stay off until a later approval.
-    | The command records one business date only. It does not backfill.
-    |
-    | Production codes:
-    | - DST-ROI-002 (Digha Tour + Monthly Income): 0.2500 USDT daily for 800 days.
-    |   Published package benefits match this approved coastal-tier plan.
-    | - DST-TOUR-003 (3-Year Premium Tour + ROI): 2.5000 USDT daily for 1000 days.
-    |   Commission pool 2.4000 for 400 days. Tour benefits stay unchanged.
-    |   Income is forward-only from package_income_activations.activation_business_date.
-    |   Duration stays anchored to each purchase's original first accrual (approval + wait);
-    |   activation is a posting floor, not a restarted 1000/400-day window.
-    |
-    | DEMO-* codes remain for local/demo catalogs and tests.
-    | Hill Station Retreat (DEMO-HILLS) mirrors the DST-TOUR-003 income schedule.
-    */
     'package_income' => [
-        // Legacy flag for package-income:accrue only. financial:daily uses FinancialControls / arm / Tour auth.
         'enabled' => false,
         'admin_root_id' => 'ST666666',
         'wait_days' => 10,
@@ -64,36 +21,16 @@ return [
         'vip_commission_days' => $vipCommissionDays,
         'chunk_size' => 100,
         'schedule_time' => env('PACKAGE_INCOME_SCHEDULE_TIME', '00:10'),
-        /*
-        | Shared Cache lock TTL for package-income-{businessDate}.
-        | Covers plan + credit so Level Income authorize/revoke/capture cannot interleave.
-        | Default 3600s because long financial cycles can exceed the legacy 120s lock.
-        */
         'business_date_lock_ttl_seconds' => (int) env('PACKAGE_INCOME_BUSINESS_DATE_LOCK_TTL', 3600),
         'activation_required_packages' => ['DST-TOUR-003'],
-        /*
-        | Separate from package_income_activations.activation_business_date.
-        | Activation floor alone must not authorize Tour wallet posting.
-        | Keep false until written approval of Tour terms and posting is recorded.
-        */
         'tour_posting_authorized' => filter_var(
             env('DELTASUPPORT_TOUR_INCOME_POSTING_AUTHORIZED', false),
             FILTER_VALIDATE_BOOLEAN
         ),
-        /*
-        | Controlled historical recovery (financial:recover-historical).
-        | Standard packages only. Tour codes are always refused for historical apply.
-        */
         'historical_recovery' => [
             'allowed_packages' => ['DST-ROI-002'],
             'max_days' => 90,
         ],
-        /*
-        | Explicit Tour recovery (financial:recover-tour).
-        | Separate from Standard historical recovery. Requires Tour posting auth,
-        | activation floor, explicit dates, and per-date apply confirmation.
-        | Never recovers dates before package_income_activations.activation_business_date.
-        */
         'tour_recovery' => [
             'max_dates' => 7,
         ],
