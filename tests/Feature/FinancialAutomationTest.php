@@ -94,18 +94,18 @@ class FinancialAutomationTest extends TestCase
         $this->artisan('financial:daily')->assertSuccessful();
         $this->assertSame(1, PackageRoiAccrual::query()->count());
         $this->assertSame('2026-10-11', PackageRoiAccrual::query()->first()->business_date->toDateString());
-        $this->assertSame('0.2500', $member->fresh()->roi_wallet_amount);
-        $this->assertSame(1, WalletLedgerEntry::query()->where('member_id', 'ST100010')->where('wallet', 'roi')->count());
+        $this->assertSame('0.2500', $member->fresh()->working_wallet_amount);
+        $this->assertSame(1, WalletLedgerEntry::query()->where('member_id', 'ST100010')->where('wallet', 'working')->count());
 
         CarbonImmutable::setTestNow($last->setTime(0, 30));
         $this->artisan('financial:daily')->assertSuccessful();
         $this->assertSame(2, PackageRoiAccrual::query()->count());
-        $this->assertSame('0.5000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.5000', $member->fresh()->working_wallet_amount);
 
         CarbonImmutable::setTestNow($last->addDay()->setTime(0, 30));
         $this->artisan('financial:daily')->assertSuccessful();
         $this->assertSame(2, PackageRoiAccrual::query()->count());
-        $this->assertSame('0.5000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.5000', $member->fresh()->working_wallet_amount);
         $this->assertSame(0, WalletLedgerEntry::query()->where('closing_balance', '<', 0)->count());
     }
 
@@ -119,7 +119,7 @@ class FinancialAutomationTest extends TestCase
         $this->artisan('financial:daily')->assertSuccessful();
 
         $this->assertSame('2.5000', PackageRoiAccrual::query()->value('amount'));
-        $this->assertSame('2.5000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $member->fresh()->working_wallet_amount);
     }
 
     public function test_level_commission_pays_an_unlocked_sponsor_and_never_pays_the_root(): void
@@ -155,7 +155,7 @@ class FinancialAutomationTest extends TestCase
         CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-10-11 00:30:00', 'Asia/Kolkata')->addDays(400));
         $this->artisan('financial:daily')->assertSuccessful();
         $this->assertSame(1, PackageLevelAccrual::query()->where('member_id', 'ST100001')->count());
-        $this->assertSame('0.5000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('0.5000', $buyer->fresh()->working_wallet_amount);
     }
 
     public function test_a_held_lock_refuses_a_second_posting(): void
@@ -231,13 +231,13 @@ class FinancialAutomationTest extends TestCase
             ->expectsOutputToContain('has not succeeded')
             ->expectsOutputToContain('scheduled run has not started');
         $this->assertSame(1, PackageRoiAccrual::query()->whereDate('business_date', '2026-10-11')->count());
-        $this->assertSame('0.2500', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $member->fresh()->working_wallet_amount);
         $this->assertSame('succeeded', \App\Models\PackageIncomeRun::query()->whereDate('business_date', '2026-10-11')->latest('id')->value('status'));
         $this->assertSame(0, \App\Models\PackageIncomeRun::query()->whereDate('business_date', '2026-10-12')->count());
 
         $this->artisan('financial:recover')->assertSuccessful()->expectsOutputToContain('scheduled run has not started');
         $this->assertSame(1, PackageRoiAccrual::query()->whereDate('business_date', '2026-10-11')->count());
-        $this->assertSame('0.2500', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $member->fresh()->working_wallet_amount);
     }
 
     public function test_recovery_respects_the_configured_schedule_time_and_timezone(): void

@@ -6,7 +6,7 @@
     <x-ui.page-header
         kicker="ROI Management"
         title="ROI Plans"
-        lead="No ROI percentage is saved on a package row. Daily USDT amounts come from package_income config. Legacy commission_pool and Associate Commission are shown in separate columns. This page does not credit ROI or associate commission."
+        lead="No ROI percentage is saved on a package row. Daily ROI for a new purchase comes from the authorized plan when income source is the database, and from package_income config while a package is still on legacy config. Display figures are the member chart. Accrual stays on the plan. Associate Commission is a separate column. This page does not credit ROI or associate commission."
     />
     <div class="ds-stat-grid">
         <x-ui.stat label="Packages" :value="$packages->count()" hint="Saved package records" />
@@ -49,7 +49,10 @@
                         @if ($rule)
                             {{ $rule['roi_daily'] }} USDT accrual
                             @if (!empty($rule['display_daily']))
-                                <div>Display {{ $rule['display_daily'] }} USDT</div>
+                                <div>Display {{ \App\Support\PackageOfferChart::chartMoney((string) $rule['display_daily']) }} USDT</div>
+                            @endif
+                            @if (!empty($rule['display_monthly']))
+                                <div>Monthly {{ \App\Support\PackageOfferChart::chartMoney((string) $rule['display_monthly']) }} USDT</div>
                             @endif
                         @else
                             Not configured

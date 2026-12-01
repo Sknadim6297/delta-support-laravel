@@ -144,8 +144,8 @@ class HistoricalFinancialRecoveryTest extends TestCase
         ])->assertSuccessful();
 
         $this->assertSame(3, PackageRoiAccrual::query()->where('package_code', 'DST-ROI-002')->where('status', 'accrued')->count());
-        $this->assertSame(3, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
-        $this->assertSame('0.7500', $member->fresh()->roi_wallet_amount);
+        $this->assertSame(3, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame('0.7500', $member->fresh()->working_wallet_amount);
         $this->assertSame(0, PackageRoiAccrual::query()->where('package_code', 'DST-TOUR-003')->count());
 
         $this->artisan('financial:recover-historical', [
@@ -159,8 +159,8 @@ class HistoricalFinancialRecoveryTest extends TestCase
         ])->assertSuccessful();
 
         $this->assertSame(3, PackageRoiAccrual::query()->where('status', 'accrued')->count());
-        $this->assertSame(3, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
-        $this->assertSame('0.7500', $member->fresh()->roi_wallet_amount);
+        $this->assertSame(3, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame('0.7500', $member->fresh()->working_wallet_amount);
     }
 
     public function test_future_dates_and_daily_path_remain_restricted(): void
@@ -214,7 +214,7 @@ class HistoricalFinancialRecoveryTest extends TestCase
         $result = app(PackageIncomeAccrual::class)->runStandardHistorical('2026-11-15', false, ['DST-ROI-002']);
         $this->assertSame(1, $result['roi_records']);
         $this->assertSame('accrued', PackageRoiAccrual::query()->value('status'));
-        $this->assertSame('0.2500', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $member->fresh()->working_wallet_amount);
         $this->assertSame(1, WalletLedgerEntry::query()->count());
     }
 

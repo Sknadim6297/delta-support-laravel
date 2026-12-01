@@ -66,10 +66,10 @@ class FinancialAutomationIdempotencyTest extends TestCase
 
         $this->assertSame(1, PackageRoiAccrual::query()->count());
         $this->assertSame(4, PackageLevelAccrual::query()->count());
-        $this->assertSame(4, WalletLedgerEntry::query()->where('wallet', 'working')->count());
-        $this->assertSame(1, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
+        $this->assertSame(5, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame(0, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
         $this->assertSame('0.0600', $tree['sponsor']->fresh()->working_wallet_amount);
-        $this->assertSame('0.2500', $tree['buyer']->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $tree['buyer']->fresh()->working_wallet_amount);
         $reference = PackageLevelAccrual::query()->where('member_id', 'ST100001')->value('reference');
         $this->assertSame(
             WalletLedgerEntry::query()->where('reference', $reference)->value('idempotency_key'),
@@ -168,10 +168,10 @@ class FinancialAutomationIdempotencyTest extends TestCase
 
         $this->assertSame(1, PackageRoiAccrual::query()->where('status', 'accrued')->count());
         $this->assertSame(0, PackageLevelAccrual::query()->count());
-        $this->assertSame(1, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
-        $this->assertSame(0, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame(0, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
+        $this->assertSame(1, WalletLedgerEntry::query()->where('wallet', 'working')->count());
         $this->assertSame('0.0000', $sponsor->fresh()->working_wallet_amount);
-        $this->assertSame('0.2500', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $buyer->fresh()->working_wallet_amount);
 
         $this->app->instance(WalletLedgerPoster::class, $real);
         $retry = app(PackageIncomeAccrual::class)->runControlled('2026-10-11');
@@ -180,9 +180,9 @@ class FinancialAutomationIdempotencyTest extends TestCase
         $this->assertSame(1, PackageRoiAccrual::query()->count());
         $this->assertSame(4, PackageLevelAccrual::query()->count());
         $this->assertSame('0.0600', $sponsor->fresh()->working_wallet_amount);
-        $this->assertSame('0.2500', $buyer->fresh()->roi_wallet_amount);
-        $this->assertSame(1, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
-        $this->assertSame(4, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame('0.2500', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame(0, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
+        $this->assertSame(5, WalletLedgerEntry::query()->where('wallet', 'working')->count());
     }
 
     public function test_recovery_after_failed_run_does_not_double_prior_success_on_retry(): void

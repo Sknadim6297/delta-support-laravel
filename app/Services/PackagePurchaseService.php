@@ -37,7 +37,7 @@ class PackagePurchaseService
             if ($existing->member_id !== $member->member_id
                 || (int) $existing->package_id !== (int) $package->id
                 || $existing->funding_source !== PackagePurchase::FUNDING_WORKING_WALLET
-                || ! in_array((string) $existing->funding_wallet, ['working', 'roi', 'combined'], true)) {
+                || ! in_array((string) $existing->funding_wallet, ['working', 'roi', 'combined', 'wallet'], true)) {
                 throw ValidationException::withMessages([
                     'idempotency_key' => 'This submission was already used for a different purchase.',
                 ]);
@@ -141,7 +141,7 @@ class PackagePurchaseService
             PackagePurchaseReservation::query()->create([
                 'package_purchase_id' => $purchase->id,
                 'member_id' => $lockedMember->member_id,
-                'wallet' => $fundingWallet === 'roi' ? 'roi' : 'working',
+                'wallet' => (isset($allocation['roi']) && ! isset($allocation['working'])) ? 'roi' : 'working',
                 'reserved_amount' => $amount,
                 'allocations' => $allocation,
                 'status' => PackagePurchaseReservation::ACTIVE,
@@ -794,7 +794,7 @@ class PackagePurchaseService
 
     private function settleWalletReservationLocked(PackagePurchase $purchase, User $admin): void
     {
-        if (! in_array((string) $purchase->funding_wallet, ['working', 'roi', 'combined'], true)) {
+        if (! in_array((string) $purchase->funding_wallet, ['working', 'roi', 'combined', 'wallet'], true)) {
             throw ValidationException::withMessages([
                 'purchase' => 'The purchase does not use a supported wallet.',
             ]);

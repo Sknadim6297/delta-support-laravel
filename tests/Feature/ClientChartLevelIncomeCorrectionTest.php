@@ -207,6 +207,61 @@ class ClientChartLevelIncomeCorrectionTest extends TestCase
         $this->assertTrue(app(PackageIncomePolicy::class)->levelSourceEligible($purchase->fresh(), $package->fresh()));
     }
 
+    public function test_intentionally_disabled_gold_level_income_is_not_auto_filled(): void
+    {
+        $package = Package::query()->create([
+            'code' => 'DST-ROI-002',
+            'name' => 'GOLD',
+            'price_usd' => '100.0000',
+            'denomination' => 'USDT',
+            'package_type' => Package::TYPE_TOUR_ROI,
+            'roi_eligible' => true,
+            'level_commission_eligible' => false,
+            'is_active' => true,
+            'income_source' => Package::INCOME_SOURCE_DATABASE,
+            'sort_order' => 1,
+        ]);
+        $plan = PackagePlanVersion::query()->create([
+            'package_id' => $package->id,
+            'version_number' => 1,
+            'status' => PackagePlanVersion::STATUS_PUBLISHED,
+            'has_daily_roi' => true,
+            'roi_daily' => '0.2500',
+            'roi_days' => 800,
+            'commission_pool' => null,
+            'commission_days' => null,
+            'wait_days' => 9,
+            'accrual_authority' => true,
+            'level_commission_eligible' => false,
+            'published_at' => now(),
+        ]);
+        $package->forceFill(['active_plan_version_id' => $plan->id])->save();
+        $this->member('STDIS001');
+        $purchase = PackagePurchase::query()->create([
+            'reference' => 'PUR-DISABLED-LI',
+            'idempotency_key' => (string) Str::uuid(),
+            'member_id' => 'STDIS001',
+            'package_id' => $package->id,
+            'package_plan_version_id' => $plan->id,
+            'package_code' => 'DST-ROI-002',
+            'package_name' => 'GOLD',
+            'package_type' => Package::TYPE_TOUR_ROI,
+            'price_usd' => '100.0000',
+            'denomination' => 'USDT',
+            'network' => 'TRC20',
+            'payment_reference' => 'TX-DIS',
+            'status' => PackagePurchase::APPROVED,
+            'submitted_at' => '2026-12-01 10:00:00',
+            'reviewed_at' => '2026-12-01 10:00:00',
+            'funding_source' => PackagePurchase::FUNDING_EXTERNAL,
+        ]);
+
+        $snapshot = app(\App\Services\PackageIncomeDefinitionResolver::class)->forNewApprovalSnapshot($purchase->fresh());
+        $this->assertNotNull($snapshot);
+        $this->assertNull($snapshot['commission_pool']);
+        $this->assertNull($snapshot['commission_days']);
+    }
+
     public function test_correction_publishes_new_versions_and_remediation_audit_is_read_only(): void
     {
         config([
@@ -247,9 +302,51 @@ class ClientChartLevelIncomeCorrectionTest extends TestCase
         }
 
         $this->member('STAFF01');
-        $brokenPurchase = $this->approveAgainstActive('STAFF01', 'DST-ROI-002', '2026-12-02 10:00:00', 'BROKEN-G');
-        $brokenTerm = PackageIncomeTerm::query()->where('package_purchase_id', $brokenPurchase->id)->firstOrFail();
+        $brokenPlan = Package::query()->where('code', 'DST-ROI-002')->firstOrFail()->activePlanVersion;
+        $brokenPurchase = PackagePurchase::query()->create([
+            'reference' => 'PUR-BROKEN-G',
+            'idempotency_key' => (string) Str::uuid(),
+            'member_id' => 'STAFF01',
+            'package_id' => $brokenPlan->package_id,
+            'package_plan_version_id' => $brokenPlan->id,
+            'package_code' => 'DST-ROI-002',
+            'package_name' => 'GOLD',
+            'package_type' => Package::TYPE_TOUR_ROI,
+            'price_usd' => '100.0000',
+            'denomination' => 'USDT',
+            'network' => 'TRC20',
+            'payment_reference' => 'TX-BROKEN-G',
+            'status' => PackagePurchase::APPROVED,
+            'submitted_at' => '2026-12-02 10:00:00',
+            'reviewed_at' => '2026-12-02 10:00:00',
+            'funding_source' => PackagePurchase::FUNDING_EXTERNAL,
+        ]);
+        $brokenTerm = PackageIncomeTerm::query()->create([
+            'package_purchase_id' => $brokenPurchase->id,
+            'package_plan_version_id' => $brokenPlan->id,
+            'reference' => 'PIT-PUR-BROKEN-G',
+            'income_eligible' => true,
+            'monthly_amount' => '0.2500',
+            'duration_months' => 800,
+            'commission_base' => null,
+            'commission_days' => null,
+            'total_return_cap' => '200.0000',
+            'rounding_policy' => 'exact_cap_final_day',
+            'final_day_amount' => '0.2500',
+            'display_daily' => '0.2500',
+            'display_monthly' => '7.5000',
+            'wait_days' => 9,
+            'income_definition_source' => 'purchase_plan_version',
+            'snapshotted_at' => '2026-12-02 10:00:00',
+        ]);
         $this->assertNull($brokenTerm->commission_base);
+
+        $this->member('STAFF01B');
+        $filled = $this->approveAgainstActive('STAFF01B', 'DST-ROI-002', '2026-12-02 11:00:00', 'FILLED-G');
+        $filledTerm = PackageIncomeTerm::query()->where('package_purchase_id', $filled->id)->firstOrFail();
+        $this->assertSame('0.2400', bcadd((string) $filledTerm->commission_base, '0', 4));
+        $this->assertSame(400, (int) $filledTerm->commission_days);
+        $this->assertNull($brokenTerm->fresh()->commission_base);
 
         $ledgerBefore = WalletLedgerEntry::query()->count();
         $auditBefore = app(ClientChartLevelIncomeCorrection::class)->remediationAudit();

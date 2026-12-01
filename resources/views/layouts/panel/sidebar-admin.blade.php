@@ -107,8 +107,7 @@
             @if ($showWallets)
             <x-navigation.panel-group icon="ri-wallet-3-line" label="Wallet Management" :open="request()->routeIs('admin.wallets.*', 'admin.member-transfers.*')">
                 <x-navigation.panel-link :href="route('admin.wallets.overview')" :active="request()->routeIs('admin.wallets.overview')">Wallet Overview</x-navigation.panel-link>
-                <x-navigation.panel-link :href="route('admin.wallets.show', ['wallet' => 'roi'])" :active="request()->routeIs('admin.wallets.show') && request()->route('wallet') === 'roi'">ROI Wallet</x-navigation.panel-link>
-                <x-navigation.panel-link :href="route('admin.wallets.show', ['wallet' => 'working'])" :active="request()->routeIs('admin.wallets.show') && request()->route('wallet') === 'working'">Working Wallet</x-navigation.panel-link>
+                <x-navigation.panel-link :href="route('admin.wallets.show', ['wallet' => 'working'])" :active="request()->routeIs('admin.wallets.show') && in_array(request()->route('wallet'), ['working', 'roi'], true)">Wallet</x-navigation.panel-link>
                 <x-navigation.panel-link :href="route('admin.wallets.show', ['wallet' => 'activation'])" :active="request()->routeIs('admin.wallets.show') && request()->route('wallet') === 'activation'">Activation Wallet</x-navigation.panel-link>
                 <x-navigation.panel-link :href="route('admin.member-transfers.index')" :active="request()->routeIs('admin.member-transfers.*')">Member Transfers</x-navigation.panel-link>
             </x-navigation.panel-group>

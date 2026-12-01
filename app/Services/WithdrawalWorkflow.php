@@ -241,16 +241,27 @@ class WithdrawalWorkflow
 
             $this->assertPayoutMatches($locked, $network, $txid, $amount, $paidAt);
             $member = Member::query()->where('member_id', $locked->member_id)->lockForUpdate()->firstOrFail();
-            $column = $this->balances->column($locked->source_wallet);
-            $opening = $this->balances->stored($member, $locked->source_wallet);
             $gross = bcadd((string) $locked->amount, '0', 4);
-            if (bccomp($opening, $gross, 4) < 0) {
-                throw new RuntimeException('The stored balance does not cover the reserved amount. No balance was changed.');
+            $spendableSource = in_array((string) $locked->source_wallet, ['working', 'roi', 'wallet'], true);
+            if ($spendableSource) {
+                $opening = app(SpendableWallet::class)->stored($member);
+                $availableBefore = app(SpendableWallet::class)->available($member);
+                try {
+                    $movement = app(SpendableWallet::class)->debit($member, $gross);
+                } catch (RuntimeException) {
+                    throw new RuntimeException('The stored balance does not cover the reserved amount. No balance was changed.');
+                }
+                $closing = $movement['closing'];
+            } else {
+                $column = $this->balances->column($locked->source_wallet);
+                $opening = $this->balances->stored($member, $locked->source_wallet);
+                if (bccomp($opening, $gross, 4) < 0) {
+                    throw new RuntimeException('The stored balance does not cover the reserved amount. No balance was changed.');
+                }
+                $availableBefore = $this->balances->available($member, $locked->source_wallet);
+                $closing = bcsub($opening, $gross, 4);
+                $member->{$column} = $closing;
             }
-
-            $availableBefore = $this->balances->available($member, $locked->source_wallet);
-            $closing = bcsub($opening, $gross, 4);
-            $member->{$column} = $closing;
             $member->save();
 
             $locked->forceFill([
@@ -261,27 +272,36 @@ class WithdrawalWorkflow
             ])->save();
 
             $reference = 'SETTLE-'.$locked->reference;
-            if (! WalletLedgerEntry::query()->where('reference', $reference)->exists()) {
-                $this->ledger->append(
-                    WalletLedgerDirection::DEBIT,
-                    $member->member_id,
-                    $locked->source_wallet,
-                    $gross,
-                    $reference,
-                    (string) Str::uuid(),
-                    'Manual USDT payout settled. Gross '.$gross.' reserved; net '.$locked->net_amount.' paid. The reservation was closed in the same step.',
-                    null,
-                    $opening,
-                    $closing,
-                    $locked->id,
-                    'admin:'.$admin->id
-                );
+            $parts = $spendableSource
+                ? ['working' => $movement['working'], 'roi' => $movement['roi']]
+                : [$locked->source_wallet => $gross];
+            $parts = array_filter($parts, fn (string $part): bool => bccomp($part, '0', 4) === 1);
+            $split = count($parts) > 1;
+            if (! WalletLedgerEntry::query()->where('reference', $reference)->orWhere('reference', 'like', $reference.'-%')->exists()) {
+                foreach ($parts as $column => $part) {
+                    $this->ledger->append(
+                        WalletLedgerDirection::DEBIT,
+                        $member->member_id,
+                        (string) $column,
+                        $part,
+                        $split ? $reference.'-'.strtoupper((string) $column) : $reference,
+                        (string) Str::uuid(),
+                        'Manual USDT payout settled. Gross '.$gross.' reserved; net '.$locked->net_amount.' paid. The reservation was closed in the same step.',
+                        null,
+                        $opening,
+                        $closing,
+                        $locked->id,
+                        'admin:'.$admin->id
+                    );
+                }
             }
             $this->recordActivationDebit($member, $locked, $gross, $reference);
             $this->event($locked, WithdrawalStatus::APPROVED, WithdrawalStatus::COMPLETED, 'admin:'.$admin->id, $txid);
 
             $member->refresh();
-            $availableAfter = $this->balances->available($member, $locked->source_wallet);
+            $availableAfter = $spendableSource
+                ? app(SpendableWallet::class)->available($member)
+                : $this->balances->available($member, $locked->source_wallet);
             if (bccomp($availableBefore, $availableAfter, 4) !== 0) {
                 throw new RuntimeException('Settlement changed the available balance. The payout was not stored.');
             }
@@ -314,6 +334,10 @@ class WithdrawalWorkflow
 
     private function available(Member $member, string $wallet): string
     {
+        if (in_array($wallet, ['working', 'roi', 'wallet'], true)) {
+            return app(SpendableWallet::class)->available($member);
+        }
+
         return $this->balances->available($member, $wallet);
     }
 
@@ -400,9 +424,11 @@ class WithdrawalWorkflow
 
     private function balance(Member $member, string $wallet): string
     {
+        if (in_array($wallet, ['working', 'roi', 'wallet'], true)) {
+            return app(SpendableWallet::class)->stored($member);
+        }
+
         $column = match ($wallet) {
-            'roi' => 'roi_wallet_amount',
-            'working' => 'working_wallet_amount',
             'activation' => 'activation_wallet_amount',
             default => throw ValidationException::withMessages(['wallet' => 'Choose an eligible wallet.']),
         };
@@ -413,13 +439,17 @@ class WithdrawalWorkflow
     private function assertDestination(WithdrawalSetting $settings, string $wallet, string $network, string $address, string $amount): void
     {
         $errors = [];
-        if (! in_array($wallet, $settings->configuredWallets(), true)) {
+        $allowed = $settings->configuredWallets();
+        $accepted = $wallet === 'wallet'
+            ? array_intersect($allowed, ['working', 'roi']) !== []
+            : in_array($wallet, $allowed, true);
+        if (! $accepted) {
             $errors['wallet'] = 'Choose a wallet that withdrawal settings allow.';
         }
         if ($network === '' || ! in_array($network, $settings->configuredNetworks(), true) || PaymentSetting::containsSecret($network)) {
             $errors['network'] = 'Choose a configured network.';
         }
-        if ($address === '' || strlen($address) > 128 || PaymentSetting::containsSecret($address) || preg_match('/[\x00-\x1F\x7F<>]/', $address) === 1) {
+        if ($address === '' || strlen($address) > 128 || PaymentSetting::containsSecret($address) || preg_match('/[\x00-\x1F\x7F<>\"]/', $address) === 1) {
             $errors['address'] = 'Enter a public receiving address.';
         }
         if ($settings->minimum_amount !== null && bccomp($amount, (string) $settings->minimum_amount, 4) < 0) {
@@ -432,7 +462,6 @@ class WithdrawalWorkflow
             throw ValidationException::withMessages($errors);
         }
     }
-
     private function charge(WithdrawalSetting $settings, string $amount): string
     {
         return match ($settings->charge_type) {

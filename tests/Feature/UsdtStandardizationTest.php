@@ -168,7 +168,8 @@ class UsdtStandardizationTest extends TestCase
         $this->actingAs(User::factory()->create(['is_admin' => true]))
             ->get(route('admin.member-panel', ['member_id' => $member->member_id]))
             ->assertOk()
-            ->assertSeeText('USDT 4.0000');
+            ->assertSeeText('USDT 9.0000')
+            ->assertSeeText('USDT 6.0000');
 
         $member->refresh();
         $this->assertSame($rankId, $member->rank_id);

@@ -47,7 +47,7 @@ class PackageIncomeCalculationPreviewTest extends TestCase
         $this->assertSame(0, $writes);
         $this->assertSame(0, PackageRoiAccrual::query()->count());
         $this->assertSame(0, PackageLevelAccrual::query()->count());
-        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->working_wallet_amount);
         $this->assertSame('99.0000', PackagePurchase::query()->value('price_usd'));
         $this->assertFalse(config('deltasupport.package_income.enabled'));
         $this->assertFalse(config('deltasupport.wallet_ledger.enabled'));
@@ -180,8 +180,8 @@ class PackageIncomeCalculationPreviewTest extends TestCase
         $this->assertSame('0.0000', $credited['pending_commission']);
         $this->assertSame(2, PackageRoiAccrual::query()->count());
         $this->assertSame(1, PackageLevelAccrual::query()->count());
-        $this->assertSame('0.2500', $buyer->fresh()->roi_wallet_amount);
-        $this->assertSame('0.0600', $sponsor->fresh()->working_wallet_amount);
+        $this->assertSame('0.2500', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame('0.3100', $sponsor->fresh()->working_wallet_amount);
         $preview->forDate($first->toDateString());
         $this->assertSame(2, PackageRoiAccrual::query()->count());
         $this->assertSame(1, PackageLevelAccrual::query()->count());

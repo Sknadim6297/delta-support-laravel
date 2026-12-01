@@ -55,7 +55,7 @@ class PackageIncomeLocalCommandTest extends TestCase
         } catch (\RuntimeException $exception) {
             $this->assertStringContainsString('not local test data', $exception->getMessage());
         }
-        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->working_wallet_amount);
 
         $first = app(PackageIncomeAccrual::class)->accruePurchases('2026-10-11', [$marked->id]);
         $again = app(PackageIncomeAccrual::class)->accruePurchases('2026-10-11', [$marked->id]);
@@ -64,9 +64,9 @@ class PackageIncomeLocalCommandTest extends TestCase
         $this->assertSame(1, $first['credited_commissions']);
         $this->assertSame(0, $again['credited_roi']);
         $this->assertSame(0, $again['credited_commissions']);
-        $this->assertSame('2.5000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $buyer->fresh()->working_wallet_amount);
         $this->assertSame('0.6000', $sponsor->fresh()->working_wallet_amount);
-        $this->assertSame('0.0000', $outsider->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $outsider->fresh()->working_wallet_amount);
         $this->assertFalse(config('deltasupport.package_income.enabled'));
     }
 
@@ -86,7 +86,7 @@ class PackageIncomeLocalCommandTest extends TestCase
             $this->assertStringContainsString('not a local test member', $exception->getMessage());
         }
 
-        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->working_wallet_amount);
         $this->assertSame('0.0000', $sponsor->fresh()->working_wallet_amount);
         $this->assertSame(0, \App\Models\PackageRoiAccrual::query()->count());
     }

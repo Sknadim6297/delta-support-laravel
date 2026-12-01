@@ -13,7 +13,8 @@
         <dl>
             <div><dt>Sender</dt><dd>{{ $transfer->sender_member_id }}</dd></div>
             <div><dt>Receiver</dt><dd>{{ $transfer->receiver_member_id }}</dd></div>
-            <div><dt>Wallet</dt><dd>Working Wallet to Working Wallet</dd></div>
+            <div><dt>Source wallet</dt><dd>{{ $transfer->source_wallet === 'roi' ? 'ROI Wallet' : ($transfer->source_wallet === 'working' ? 'Working Wallet' : 'Wallet') }}</dd></div>
+            <div><dt>Recipient wallet</dt><dd>{{ $transfer->destination_wallet === 'roi' ? 'ROI Wallet' : ($transfer->destination_wallet === 'working' ? 'Working Wallet' : 'Wallet') }}</dd></div>
             <div><dt>Amount</dt><dd>{{ \App\Support\MoneyDisplay::usdt($transfer->amount) }}</dd></div>
             <div><dt>Fee</dt><dd>{{ \App\Support\MoneyDisplay::usdt($transfer->fee_amount) }}</dd></div>
             <div><dt>Currency</dt><dd>{{ $transfer->currency }}</dd></div>
@@ -24,7 +25,7 @@
     </x-ui.card>
 
     @if ($transfer->status === \App\Models\MemberTransfer::COMPLETED)
-        <x-ui.card title="Audited reversal" subtitle="This posts the opposite Working Wallet entries. It does not change the original amount.">
+        <x-ui.card title="Audited reversal" subtitle="This returns the total debit to the original source wallet and debits the recipient wallet. It does not change the original amount.">
             @if ($errors->any())
                 <x-ui.alert type="error">{{ $errors->first() }}</x-ui.alert>
             @endif

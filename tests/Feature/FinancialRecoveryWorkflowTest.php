@@ -142,7 +142,7 @@ class FinancialRecoveryWorkflowTest extends TestCase
         $this->assertSame(1, PackageRoiAccrual::query()->whereDate('business_date', '2026-11-15')->count());
         $this->assertSame(1, PackageRoiAccrual::query()->whereDate('business_date', '2026-11-16')->count());
         $this->assertSame(0, PackageRoiAccrual::query()->whereDate('business_date', '2026-11-13')->count());
-        $this->assertSame('0.5000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.5000', $member->fresh()->working_wallet_amount);
     }
 
     private function arm(): void

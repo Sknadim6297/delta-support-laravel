@@ -190,6 +190,7 @@ class RoiGenerationService
                     'roi_date' => $dateString,
                     'status' => 'generated',
                     'withdrawable_on' => $businessDate->addMonthNoOverflow()->startOfMonth()->toDateString(),
+                    'credited_wallet' => 'working',
                     'created_at' => $timestamp,
                     'updated_at' => $timestamp,
                 ];
@@ -223,14 +224,14 @@ class RoiGenerationService
                 $caseSql = [];
                 $bindings = [];
                 foreach ($batch as $memberId => $delta) {
-                    $caseSql[] = 'WHEN ? THEN COALESCE(roi_wallet_amount, 0) + ?';
+                    $caseSql[] = 'WHEN ? THEN COALESCE(working_wallet_amount, 0) + ?';
                     $bindings[] = $memberId;
                     $bindings[] = $delta;
                 }
                 $bindings[] = $timestamp;
                 $bindings = array_merge($bindings, array_keys($batch));
                 DB::update(
-                    'UPDATE members SET roi_wallet_amount = CASE member_id ' . implode(' ', $caseSql) . ' ELSE roi_wallet_amount END, updated_at = ? WHERE member_id IN (' . implode(', ', array_fill(0, count($batch), '?')) . ')',
+                    'UPDATE members SET working_wallet_amount = CASE member_id ' . implode(' ', $caseSql) . ' ELSE working_wallet_amount END, updated_at = ? WHERE member_id IN (' . implode(', ', array_fill(0, count($batch), '?')) . ')',
                     $bindings
                 );
             }
@@ -330,14 +331,15 @@ class RoiGenerationService
                     'roi_date' => $businessDate->toDateString(),
                     'status' => 'generated',
                     'withdrawable_on' => $businessDate->addMonthNoOverflow()->startOfMonth()->toDateString(),
+                    'credited_wallet' => 'working',
                     'created_at' => $transactionTimestamp,
                     'updated_at' => $transactionTimestamp,
                 ]);
 
                 $this->reportSummaryService->addRoiTransaction($roiTransaction);
 
-                $member->roi_wallet_amount = bcadd(
-                    (string) $member->roi_wallet_amount,
+                $member->working_wallet_amount = bcadd(
+                    (string) ($member->working_wallet_amount ?? '0'),
                     $incomeAmount,
                     self::MONEY_SCALE
                 );

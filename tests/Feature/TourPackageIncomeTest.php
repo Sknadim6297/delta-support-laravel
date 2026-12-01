@@ -68,9 +68,10 @@ class TourPackageIncomeTest extends TestCase
         $this->assertSame(0, $dry['commission_records']);
         $this->assertSame('0.2500', PackageRoiAccrual::query()->where('package_code', 'DST-ROI-002')->value('amount'));
         $this->assertSame('2.5000', PackageRoiAccrual::query()->where('package_code', 'DST-TOUR-003')->value('amount'));
-        $this->assertSame('0.2500', $roiMember->fresh()->roi_wallet_amount);
-        $this->assertSame('2.5000', $tourMember->fresh()->roi_wallet_amount);
-        $this->assertSame(2, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
+        $this->assertSame('0.2500', $roiMember->fresh()->working_wallet_amount);
+        $this->assertSame('2.5000', $tourMember->fresh()->working_wallet_amount);
+        $this->assertSame(2, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame(0, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
     }
 
     public function test_tour_waiting_period_and_duration_edges(): void
@@ -88,7 +89,7 @@ class TourPackageIncomeTest extends TestCase
         CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-11 00:30:00', 'Asia/Kolkata'));
         $first = app(PackageIncomeAccrual::class)->runControlled('2026-11-11');
         $this->assertSame(1, $first['roi_records']);
-        $this->assertSame('2.5000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $member->fresh()->working_wallet_amount);
 
         $last = CarbonImmutable::parse('2026-11-11', 'Asia/Kolkata')->addDays(999);
         CarbonImmutable::setTestNow($last->setTime(0, 30));
@@ -126,9 +127,9 @@ class TourPackageIncomeTest extends TestCase
         $this->assertSame('0.6000', PackageLevelAccrual::query()->where('member_id', 'ST100001')->value('amount'));
         $this->assertSame('2.4000', PackageLevelAccrual::query()->where('member_id', 'ST100001')->value('pool_amount'));
         $this->assertSame(4, PackageLevelAccrual::query()->count());
-        $this->assertSame(4, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame(5, WalletLedgerEntry::query()->where('wallet', 'working')->count());
         $this->assertSame('0.6000', $sponsor->fresh()->working_wallet_amount);
-        $this->assertSame('2.5000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $buyer->fresh()->working_wallet_amount);
     }
 
     public function test_partial_failure_recovery_does_not_double_tour_credits(): void
@@ -160,13 +161,13 @@ class TourPackageIncomeTest extends TestCase
         }
 
         $this->assertSame(0, PackageRoiAccrual::query()->count());
-        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->working_wallet_amount);
 
         $this->app->instance(WalletLedgerPoster::class, $real);
         $retry = app(PackageIncomeAccrual::class)->runControlled('2026-11-11');
         $this->assertSame(1, $retry['roi_records']);
-        $this->assertSame('2.5000', $member->fresh()->roi_wallet_amount);
-        $this->assertSame(1, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
+        $this->assertSame('2.5000', $member->fresh()->working_wallet_amount);
+        $this->assertSame(1, WalletLedgerEntry::query()->where('wallet', 'working')->count());
     }
 
     public function test_tour_benefits_remain_on_the_seeded_catalog_row(): void

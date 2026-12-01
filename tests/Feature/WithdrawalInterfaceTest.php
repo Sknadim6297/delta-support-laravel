@@ -37,8 +37,7 @@ class WithdrawalInterfaceTest extends TestCase
             ->get(route('member.withdrawals.request'))
             ->assertOk()
             ->assertSeeText('Withdraw USDT')
-            ->assertSeeText('USDT 4.0000')
-            ->assertSeeText('USDT 5.0000')
+            ->assertSeeText('USDT 9.0000')
             ->assertSeeText('USDT 6.0000')
             ->assertSee('USDT 20.0000 proposed', false)
             ->assertSeeText('Not configured')
@@ -85,7 +84,7 @@ class WithdrawalInterfaceTest extends TestCase
         $this->withSession(['member_context_id' => $member->member_id])
             ->get(route('member.withdrawals.request'))
             ->assertOk()
-            ->assertSeeText('ROI Wallet')
+            ->assertSeeText('Wallet balance')
             ->assertSeeText('Admin selected network')
             ->assertSee('value="Not configured"', false);
     }

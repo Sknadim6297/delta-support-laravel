@@ -163,8 +163,8 @@ class PackageIncomeVipCommissionTest extends TestCase
         $this->assertSame('0.0000', $admin->fresh()->working_wallet_amount);
         $this->assertSame(0, PackageLevelAccrual::query()->where('member_id', $admin->member_id)->count());
         $this->assertSame('0.0000', $unqualified->fresh()->working_wallet_amount);
-        $this->assertSame('2.5000', $unpaidBuyer->fresh()->roi_wallet_amount);
-        $this->assertSame('2.5000', $missingBuyer->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $unpaidBuyer->fresh()->working_wallet_amount);
+        $this->assertSame('2.5000', $missingBuyer->fresh()->working_wallet_amount);
         $this->assertSame(0, PackageLevelAccrual::query()->where('from_member_id', 'STNOPAY1')->count());
         $this->assertSame(0, PackageLevelAccrual::query()->where('from_member_id', 'STMISSV1')->count());
         $this->assertSame(0, PackageRoiAccrual::query()->whereIn('member_id', ['STPENDV1', 'STREJV01', 'STVERV01'])->count());
@@ -188,9 +188,10 @@ class PackageIncomeVipCommissionTest extends TestCase
         $this->assertSame(2, $first['credited_commissions']);
         $this->assertSame(0, $second['credited_roi']);
         $this->assertSame(0, $second['credited_commissions']);
-        $this->assertSame('2.7500', $buyer->fresh()->roi_wallet_amount);
-        $this->assertSame('0.6600', $sponsor->fresh()->working_wallet_amount);
-        $this->assertSame('0.0000', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame('2.7500', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('3.1600', $sponsor->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $sponsor->fresh()->roi_wallet_amount);
     }
 
     public function test_a_held_lock_and_a_failed_wallet_update_do_not_leave_credits(): void
@@ -242,9 +243,9 @@ class PackageIncomeVipCommissionTest extends TestCase
         $report = app(WalletBalanceReconciliation::class)->inspect($sponsor->fresh());
 
         $this->assertSame('0.0000', $report['roi']['variance']);
-        $this->assertSame('2.5000', $report['roi']['credits']);
+        $this->assertSame('0.0000', $report['roi']['credits']);
         $this->assertSame('0.0000', $report['working']['variance']);
-        $this->assertSame('0.6000', $report['working']['credits']);
+        $this->assertSame('3.1000', $report['working']['credits']);
         $this->assertSame(1, PackageRoiAccrual::query()->where('member_id', $sponsor->member_id)->count());
         $this->assertSame(1, PackageLevelAccrual::query()->where('member_id', $sponsor->member_id)->count());
     }
@@ -407,6 +408,7 @@ class PackageIncomeVipCommissionTest extends TestCase
             ->assertOk()
             ->assertSeeText('PLVL-VIP-UI');
 
+        // Historical fixture still stores the seeded ROI column; UI reads the combined spendable total.
         $this->assertSame('2.5000', $buyer->fresh()->roi_wallet_amount);
         $this->assertSame('0.6000', $sponsor->fresh()->working_wallet_amount);
         $this->assertSame(0, \App\Models\RoiTransaction::query()->count());
@@ -425,7 +427,7 @@ class PackageIncomeVipCommissionTest extends TestCase
 
         $this->assertSame(1, PackageLevelAccrual::query()->where('from_member_id', $second->member_id)->count());
         $this->assertSame($first->member_id, PackageLevelAccrual::query()->where('from_member_id', $second->member_id)->value('member_id'));
-        $this->assertSame('0.6000', $first->fresh()->working_wallet_amount);
+        $this->assertSame('3.1000', $first->fresh()->working_wallet_amount);
     }
 
     private function sumLevels(PackageIncomePolicy $policy, string $pool): string

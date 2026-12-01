@@ -7,7 +7,7 @@
     <x-ui.page-header
         kicker="Wallet Management"
         title="Member Transfers"
-        lead="Internal Working Wallet transfers. Volume counts each transfer once. Completed amounts cannot be edited."
+        lead="Internal transfers use the member wallet. The switch below stays as it is saved. Volume counts each transfer once. Completed amounts cannot be edited."
     />
 
     <div class="ds-stat-grid">
@@ -86,6 +86,7 @@
                     <th>Reference</th>
                     <th>Business date</th>
                     <th>Sender</th>
+                    <th>Wallets</th>
                     <th>Receiver</th>
                     <th class="ds-money">Amount</th>
                     <th class="ds-money">Fee</th>
@@ -99,6 +100,7 @@
                     <td>{{ $transfer->transfer_reference }}</td>
                     <td>{{ $transfer->business_date?->toDateString() }}</td>
                     <td>{{ $transfer->sender_member_id }}</td>
+                    <td>{{ $transfer->source_wallet === 'roi' ? 'ROI Wallet' : 'Wallet' }} → {{ $transfer->destination_wallet === 'roi' ? 'ROI Wallet' : 'Wallet' }}</td>
                     <td>{{ $transfer->receiver_member_id }}</td>
                     <td class="ds-money">{{ \App\Support\MoneyDisplay::usdt($transfer->amount) }}</td>
                     <td class="ds-money">{{ \App\Support\MoneyDisplay::usdt($transfer->fee_amount) }}</td>
@@ -106,7 +108,7 @@
                     <td><a href="{{ route('admin.member-transfers.show', $transfer) }}">Details</a></td>
                 </tr>
             @empty
-                <tr><td class="ds-empty-cell" colspan="8">No member transfers are stored.</td></tr>
+                <tr><td class="ds-empty-cell" colspan="9">No member transfers are stored.</td></tr>
             @endforelse
             </tbody>
         </table>

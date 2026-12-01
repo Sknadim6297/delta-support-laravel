@@ -1,4 +1,4 @@
-﻿@extends('admin.layouts.app')
+@extends('admin.layouts.app')
 
 @section('title', 'Admin Dashboard')
 @section('page-title', 'Dashboard')
@@ -101,8 +101,7 @@
             <div class="pv-card">
                 <h3 class="pv-card-title">Stored wallets</h3>
                 <div class="pv-metric-row"><span>Activation Wallet</span><strong>{{ \App\Support\MoneyDisplay::usdt($activationWalletTotal) }}</strong></div>
-                <div class="pv-metric-row"><span>Working Wallet</span><strong>{{ \App\Support\MoneyDisplay::usdt($workingWalletTotal) }}</strong></div>
-                <div class="pv-metric-row"><span>ROI Wallet</span><strong>{{ \App\Support\MoneyDisplay::usdt($roiWalletTotal) }}</strong></div>
+                <div class="pv-metric-row"><span>Wallet</span><strong>{{ \App\Support\MoneyDisplay::usdt(bcadd((string) $workingWalletTotal, (string) $roiWalletTotal, 4)) }}</strong></div>
                 <p class="pv-note">Stored balances, not sales revenue.</p>
             </div>
         </div>

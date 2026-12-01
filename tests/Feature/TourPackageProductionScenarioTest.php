@@ -57,9 +57,9 @@ class TourPackageProductionScenarioTest extends TestCase
         // Standard only: 0.2500. Tour projected 5.0000 is blocked by auth.
         $this->assertSame(1, $dry['roi_records']);
         $this->assertSame(1, $live['roi_records']);
-        $this->assertSame('0.2500', $standard->fresh()->roi_wallet_amount);
-        $this->assertSame('0.0000', $tourA->fresh()->roi_wallet_amount);
-        $this->assertSame('0.0000', $tourB->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $standard->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $tourA->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $tourB->fresh()->working_wallet_amount);
         $this->assertSame(0, PackageRoiAccrual::query()->where('package_code', 'DST-TOUR-003')->count());
 
         $audit = app(PackageIncomeEligibilityAudit::class)->forDate('2026-11-16');
@@ -87,15 +87,15 @@ class TourPackageProductionScenarioTest extends TestCase
 
         foreach (['2026-11-16', '2026-11-17'] as $date) {
             CarbonImmutable::setTestNow(CarbonImmutable::parse($date.' 00:30:00', 'Asia/Kolkata'));
-            $beforeA = $tourA->fresh()->roi_wallet_amount;
-            $beforeB = $tourB->fresh()->roi_wallet_amount;
+            $beforeA = $tourA->fresh()->working_wallet_amount;
+            $beforeB = $tourB->fresh()->working_wallet_amount;
             $first = app(PackageIncomeAccrual::class)->runControlled($date);
             $second = app(PackageIncomeAccrual::class)->runControlled($date);
             $this->assertSame(2, $first['roi_records'], 'expected 2 Tour ROI rows on '.$date);
             $this->assertSame(0, $second['roi_records']);
             $dayTotal = bcadd(
-                bcsub($tourA->fresh()->roi_wallet_amount, $beforeA, 4),
-                bcsub($tourB->fresh()->roi_wallet_amount, $beforeB, 4),
+                bcsub($tourA->fresh()->working_wallet_amount, $beforeA, 4),
+                bcsub($tourB->fresh()->working_wallet_amount, $beforeB, 4),
                 4
             );
             $this->assertSame('5.0000', $dayTotal, 'expected daily Tour ROI 2.5+2.5 on '.$date);
@@ -103,9 +103,9 @@ class TourPackageProductionScenarioTest extends TestCase
             $this->assertGreaterThanOrEqual(0, $first['commission_records']);
         }
 
-        $this->assertSame('10.0000', bcadd($tourA->fresh()->roi_wallet_amount, $tourB->fresh()->roi_wallet_amount, 4));
+        $this->assertSame('10.0000', bcadd($tourA->fresh()->working_wallet_amount, $tourB->fresh()->working_wallet_amount, 4));
         $this->assertSame(4, PackageRoiAccrual::query()->where('package_code', 'DST-TOUR-003')->where('status', 'accrued')->count());
-        $this->assertSame(4, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
+        $this->assertSame(4, WalletLedgerEntry::query()->where('wallet', 'working')->count());
         $this->assertSame(0, PackageRoiAccrual::query()->whereDate('business_date', '2026-11-13')->count());
     }
 
@@ -126,7 +126,7 @@ class TourPackageProductionScenarioTest extends TestCase
 
         CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-16 00:30:00', 'Asia/Kolkata')); // day 11
         $this->assertSame(1, app(PackageIncomeAccrual::class)->runControlled('2026-11-16')['roi_records']);
-        $this->assertSame('5.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('5.0000', $member->fresh()->working_wallet_amount);
     }
 
     public function test_member_dashboard_distinguishes_zero_from_unauthorized_tour(): void

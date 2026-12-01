@@ -46,7 +46,7 @@ class MemberTransferTest extends TestCase
         $this->withSession(['member_context_id' => $member->member_id])
             ->get(route('member.security-pin'))
             ->assertOk()
-            ->assertSeeText('required before Working Wallet funds can be transferred');
+            ->assertSeeText('required before wallet funds can be transferred');
 
         $this->withSession(['member_context_id' => $member->member_id])
             ->post(route('member.security-pin.store'), [
@@ -73,8 +73,8 @@ class MemberTransferTest extends TestCase
         $stored = MemberTransfer::query()->firstOrFail();
         $this->assertSame('50.0000', (string) $stored->amount);
         $this->assertSame('0.0000', (string) $stored->fee_amount);
-        $this->assertSame('working', $stored->source_wallet);
-        $this->assertSame('working', $stored->destination_wallet);
+        $this->assertSame('wallet', $stored->source_wallet);
+        $this->assertSame('wallet', $stored->destination_wallet);
         $this->assertSame(MemberTransfer::COMPLETED, $stored->status);
         $this->assertSame('50.0000', (string) $sender->fresh()->working_wallet_amount);
         $this->assertSame('50.0000', (string) $receiver->fresh()->working_wallet_amount);

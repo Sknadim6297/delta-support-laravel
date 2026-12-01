@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Models\WithdrawalSetting;
 use App\Services\AdminAccess;
 use App\Services\ProductionDatabaseCommandGuard;
+use App\Services\SpendableWallet;
 use App\Services\WithdrawalBalances;
 use App\Support\MemberContext;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -177,10 +178,20 @@ class AppServiceProvider extends ServiceProvider
                 return null;
             }
 
+            $amount = app(SpendableWallet::class)->available($member);
+            if (in_array('activation', $wallets, true)) {
+                $activation = $balances->available($member, 'activation');
+                if (bccomp($activation, '0', 4) === 1) {
+                    $amount = bcadd($amount, $activation, 4);
+                }
+            }
+
             return [
-                'label' => 'Total Balance',
-                'amount' => $balances->totalAvailable($member, $wallets),
-                'hint' => 'Sum of available balances in wallets that can be withdrawn',
+                'label' => 'Wallet Balance',
+                'amount' => $amount,
+                'hint' => in_array('activation', $wallets, true)
+                    ? 'Available wallet balance. Activation Wallet stays separate.'
+                    : 'Available wallet balance',
             ];
         }
 

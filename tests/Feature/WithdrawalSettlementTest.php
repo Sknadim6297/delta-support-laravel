@@ -109,7 +109,7 @@ class WithdrawalSettlementTest extends TestCase
         $this->withSession(['member_context_id' => $member->member_id])
             ->get(route('member.wallets.overview'))
             ->assertOk()
-            ->assertSeeText('Total balance')
+            ->assertSeeText('Total wallet balance')
             ->assertSeeText('Reserved balance')
             ->assertSeeText('Available balance')
             ->assertSeeText('Paid withdrawals')

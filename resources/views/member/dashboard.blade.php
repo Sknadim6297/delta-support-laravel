@@ -110,6 +110,7 @@
                     <div><dt>Duration on record</dt><dd>{{ $approvedPackage->duration ?: 'Not recorded' }}</dd></div>
                     <div><dt>Benefits on record</dt><dd>{{ $approvedPackage->benefits ?: 'Not recorded' }}</dd></div>
                 </dl>
+                @include('partials.package-roi-chart', ['chart' => \App\Support\PackageOfferChart::forPurchase($approvedPackage)])
             @else
                 <p>No approved package is stored for this account. A submitted payment stays pending until an administrator verifies it.</p>
             @endif
@@ -125,7 +126,7 @@
     </div>
 
     <section>
-        <x-ui.section title="Available packages" lead="These are the packages currently saved as available. Prices and benefits come from that record, not from a new calculation." />
+        <x-ui.section title="Available packages" lead="Prices come from the package record. The ROI chart comes from the authorized plan for a new purchase. A package you already own keeps its own terms." />
         @if ($packageOptions->isEmpty())
             <x-ui.empty title="No packages are available" message="An administrator has not published an active package." />
         @else
@@ -135,7 +136,10 @@
                         <p class="ds-package-code">{{ $package->code }}</p>
                         <h3>{{ $package->name }}</h3>
                         <p class="ds-package-price">{{ \App\Support\MoneyDisplay::format($package->price_usd, $package->denomination ?: 'USDT') }}</p>
-                        <p class="ds-package-note">{{ $package->duration ?: 'Duration is stored with the package record.' }}</p>
+                        @include('partials.package-roi-chart', ['chart' => \App\Support\PackageOfferChart::forPackage($package)])
+                        @if($package->duration)
+                            <p class="ds-package-note">Catalog duration text: {{ $package->duration }}</p>
+                        @endif
                         <x-ui.button variant="secondary" size="sm" :href="route('member.packages.show', $package)">View package</x-ui.button>
                     </article>
                 @endforeach
@@ -155,10 +159,11 @@
     </div>
 
     <section id="activation-wallet">
-        <x-ui.section title="Wallet overview" lead="Balances already stored on the account." />
+        <x-ui.section title="Wallet" lead="One spendable balance. ROI Income and Level Income are added here. Activation Wallet stays separate." />
         <div class="ds-dash-wallets">
-            <x-ui.stat id="roi-wallet" label="ROI Wallet" :value="\App\Support\MoneyDisplay::usdt($metrics['roiWallet'])" />
-            <x-ui.stat id="working-wallet" label="Working Wallet" :value="\App\Support\MoneyDisplay::usdt($metrics['workingWallet'])" />
+            <x-ui.stat id="wallet-balance" label="Total Wallet Balance" :value="\App\Support\MoneyDisplay::usdt($metrics['walletStored'] ?? '0')" />
+            <x-ui.stat id="wallet-available" label="Available Balance" :value="\App\Support\MoneyDisplay::usdt($metrics['walletAvailable'] ?? '0')" />
+            <x-ui.stat id="wallet-reserved" label="Reserved Balance" :value="\App\Support\MoneyDisplay::usdt($metrics['walletReserved'] ?? '0')" />
             <x-ui.stat label="Activation Wallet" :value="\App\Support\MoneyDisplay::usdt($metrics['activationWallet'])" />
         </div>
     </section>
@@ -173,8 +178,15 @@
                 <x-ui.stat label="Total withdrawn" :value="\App\Support\MoneyDisplay::usdt($metrics['fundSummary']['total']['paid'])" />
             </div>
             <div class="ds-dash-columns">
-                @foreach (['roi' => 'ROI Wallet', 'working' => 'Working Wallet', 'activation' => 'Activation Wallet'] as $wallet => $label)
-                    @php($row = $metrics['fundSummary']['wallets'][$wallet])
+                @php
+                    $fundWallets = $metrics['fundSummary']['wallets'];
+                    $combined = [];
+                    foreach (['stored', 'reserved', 'available', 'credited', 'debits', 'paid'] as $field) {
+                        $combined[$field] = bcadd((string) ($fundWallets['working'][$field] ?? '0'), (string) ($fundWallets['roi'][$field] ?? '0'), 4);
+                    }
+                    $fundCards = ['Wallet' => $combined, 'Activation Wallet' => $fundWallets['activation']];
+                @endphp
+                @foreach ($fundCards as $label => $row)
                     <x-ui.card :title="$label">
                         <dl class="ds-detail">
                             <div><dt>Current balance</dt><dd>{{ \App\Support\MoneyDisplay::usdt($row['stored']) }}</dd></div>

@@ -3,7 +3,11 @@
 @section('page-title', 'Withdraw USDT')
 @section('content')
 @php
-    $walletLabels = ['roi' => 'ROI Wallet', 'working' => 'Working Wallet', 'activation' => 'Activation Wallet'];
+    $walletLabels = ['roi' => 'ROI Wallet', 'working' => 'Working Wallet', 'wallet' => 'Wallet', 'activation' => 'Activation Wallet'];
+    $spendableStored = bcadd((string) ($balances['working']['stored'] ?? '0'), (string) ($balances['roi']['stored'] ?? '0'), 4);
+    $spendableAvailable = (string) ($balances['working']['available'] ?? '0');
+    $offersWallet = array_intersect($wallets, ['working', 'roi', 'wallet']) !== [];
+    $offersActivation = in_array('activation', $wallets, true);
     $charge = match ($settings->charge_type) {
         'none' => 'USDT 0.0000',
         'flat' => $settings->charge_value !== null ? \App\Support\MoneyDisplay::usdt($settings->charge_value) : null,
@@ -20,19 +24,8 @@
         <x-ui.alert type="error">{{ $errors->first() }}</x-ui.alert>
     @endif
     <div class="ds-stat-grid">
-        @foreach ([
-            'roi' => ['ri-line-chart-line', 'teal'],
-            'working' => ['ri-briefcase-line', 'violet'],
-            'activation' => ['ri-flashlight-line', 'amber'],
-        ] as $wallet => [$icon, $tone])
-            <x-ui.stat
-                :icon="$icon"
-                :tone="$tone"
-                :label="$walletLabels[$wallet]"
-                :value="\App\Support\MoneyDisplay::usdt($balances[$wallet]['stored'])"
-                :hint="'Available '.\App\Support\MoneyDisplay::usdt($balances[$wallet]['available'])"
-            />
-        @endforeach
+        <x-ui.stat icon="ri-wallet-3-line" tone="teal" label="Wallet balance" :value="\App\Support\MoneyDisplay::usdt($spendableStored)" :hint="'Available '.\App\Support\MoneyDisplay::usdt($spendableAvailable)" />
+        <x-ui.stat icon="ri-flashlight-line" tone="amber" label="Activation Wallet" :value="\App\Support\MoneyDisplay::usdt($balances['activation']['stored'])" :hint="'Available '.\App\Support\MoneyDisplay::usdt($balances['activation']['available']).' · separate from the wallet'" />
         <x-ui.stat icon="ri-bank-card-line" label="Charge" :value="$charge ?? 'Not configured'" hint="Applied when a request is stored" />
     </div>
     @if ($requestsEnabled)
@@ -40,15 +33,18 @@
             @csrf
             <input type="hidden" name="idempotency_key" value="{{ old('idempotency_key', (string) \Illuminate\Support\Str::uuid()) }}">
             <div class="ds-field-grid">
-                <label>
-                    <span>Source wallet</span>
-                    <select name="wallet" required>
-                        @foreach ($wallets as $wallet)
-                            <option value="{{ $wallet }}" @selected(old('wallet') === $wallet)>{{ $walletLabels[$wallet] }}</option>
-                        @endforeach
-                    </select>
-                    @error('wallet')<span class="validation-message">{{ $message }}</span>@enderror
-                </label>
+                @if ($offersWallet && $offersActivation)
+                    <label>
+                        <span>Source</span>
+                        <select name="wallet" required>
+                            <option value="wallet" @selected(old('wallet', 'wallet') === 'wallet')>Wallet</option>
+                            <option value="activation" @selected(old('wallet') === 'activation')>Activation Wallet</option>
+                        </select>
+                        @error('wallet')<span class="validation-message">{{ $message }}</span>@enderror
+                    </label>
+                @else
+                    <input type="hidden" name="wallet" value="{{ $offersActivation ? 'activation' : 'wallet' }}">
+                @endif
                 <label>
                     <span>Withdrawal amount (USDT)</span>
                     <input name="amount" value="{{ old('amount') }}" inputmode="decimal" required data-withdrawal-amount>
@@ -89,14 +85,17 @@
         <form class="ds-settings-form">
             <div class="ds-field-grid">
                 <label>
-                    <span>Source wallet</span>
-                    <select @disabled($wallets === [])>
-                        @if ($wallets === [])
+                    <span>Source</span>
+                    <select disabled>
+                        @if (! $offersWallet && ! $offersActivation)
                             <option>Not configured</option>
                         @else
-                            @foreach ($wallets as $wallet)
-                                <option>{{ $walletLabels[$wallet] }}</option>
-                            @endforeach
+                            @if ($offersWallet)
+                                <option>Wallet</option>
+                            @endif
+                            @if ($offersActivation)
+                                <option>Activation Wallet</option>
+                            @endif
                         @endif
                     </select>
                 </label>

@@ -85,12 +85,13 @@ class SponsorChainTest extends TestCase
         app(PackageIncomeAccrual::class)->accrue('2026-10-11');
         app(PackageIncomeAccrual::class)->accrue('2026-10-11');
 
-        $this->assertSame('0.6000', $sponsor->fresh()->working_wallet_amount);
+        $this->assertSame('3.1000', $sponsor->fresh()->working_wallet_amount);
         $this->assertSame('0.0000', Member::query()->where('member_id', 'ST666666')->value('working_wallet_amount') ?? '0.0000');
         $this->assertSame(2, PackageRoiAccrual::query()->count());
         $this->assertSame(1, PackageLevelAccrual::query()->count());
         $this->assertSame(3, WalletLedgerEntry::query()->count());
-        $this->assertSame('2.5000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
         $this->assertSame('99.0000', PackagePurchase::query()->where('member_id', $buyer->member_id)->value('price_usd'));
         $this->assertFalse(config('deltasupport.wallet_ledger.enabled'));
     }

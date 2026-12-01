@@ -190,6 +190,18 @@ return [
     ],
 
     /*
+    | Spendable wallet consolidation moves the ROI column into the canonical
+    | Working column once. Preview is always read-only. Execution stays off
+    | until written approval. Activation Wallet is not included.
+    */
+    'wallet_unification' => [
+        'consolidation_authorized' => filter_var(
+            env('DELTASUPPORT_WALLET_CONSOLIDATION_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+    ],
+
+    /*
     | Explicit opt-in for wallet-funded package purchase debits.
     | Default false and independent of transfer/withdrawal settings.
     */

@@ -18,6 +18,8 @@ class MemberTransferWorkflow
 {
     public function __construct(
         private readonly WorkingWalletFunds $funds,
+        private readonly WithdrawalBalances $balances,
+        private readonly SpendableWallet $spendable,
         private readonly WalletLedgerPoster $ledger,
         private readonly MemberSecurityPin $pins,
         private readonly LocalTestMarker $marker,
@@ -35,11 +37,12 @@ class MemberTransferWorkflow
     }
 
     /**
-     * @return array{receiver: Member, amount: string, fee: string, total: string, available: string}
+     * @return array{receiver: Member, amount: string, fee: string, total: string, available: string, source_wallet: string, destination_wallet: string, recipient_credit: string}
      */
-    public function quote(Member $sender, string $receiverId, string $amount): array
+    public function quote(Member $sender, string $receiverId, string $amount, string $sourceWallet = MemberTransfer::WALLET): array
     {
         $this->assertEnabled();
+        $sourceWallet = $this->canonicalWallet($sourceWallet);
         $amount = $this->amount($amount);
         $receiver = $this->receiver($receiverId);
         $this->assertParty($sender, 'sender');
@@ -49,10 +52,10 @@ class MemberTransferWorkflow
         $this->assertLimits($settings, $amount);
         $fee = $settings->calculateFee($amount);
         $total = bcadd($amount, $fee, 4);
-        $available = $this->funds->available($sender->fresh() ?? $sender);
+        $available = $this->spendable->available($sender->fresh() ?? $sender);
         if (bccomp($available, $total, 4) === -1) {
             throw ValidationException::withMessages([
-                'amount' => 'The available Working Wallet balance is '.$available.' USDT.',
+                'amount' => 'The available '.$this->walletLabel($sourceWallet).' balance is '.$available.' USDT.',
             ]);
         }
         $this->assertDaily($sender, $total, (string) $settings->daily_limit);
@@ -63,16 +66,20 @@ class MemberTransferWorkflow
             'fee' => $fee,
             'total' => $total,
             'available' => $available,
+            'source_wallet' => MemberTransfer::UNIFIED,
+            'destination_wallet' => MemberTransfer::UNIFIED,
+            'recipient_credit' => $amount,
         ];
     }
 
     /**
-     * @param  array{receiver_member_id: string, amount: string, idempotency_key: string, security_pin: string}  $input
+     * @param  array{receiver_member_id: string, amount: string, idempotency_key: string, security_pin: string, source_wallet?: string}  $input
      */
     public function execute(Member $sender, array $input): MemberTransfer
     {
         $this->assertEnabled();
         $amount = $this->amount((string) ($input['amount'] ?? ''));
+        $sourceWallet = $this->canonicalWallet((string) ($input['source_wallet'] ?? MemberTransfer::UNIFIED));
         $receiverId = trim((string) ($input['receiver_member_id'] ?? ''));
         $key = trim((string) ($input['idempotency_key'] ?? ''));
         $pin = (string) ($input['security_pin'] ?? '');
@@ -89,15 +96,20 @@ class MemberTransferWorkflow
         $this->pins->authorizeTransaction($sender, $pin);
 
         try {
-            return DB::transaction(function () use ($sender, $receiver, $amount, $key, $pin): MemberTransfer {
+            return DB::transaction(function () use ($sender, $receiver, $amount, $key, $pin, $sourceWallet): MemberTransfer {
                 [$lockedSender, $lockedReceiver] = $this->lockPair($sender, $receiver);
                 $this->assertEnabled();
                 $this->pins->assertCurrent($lockedSender, $pin);
 
-                $existing = MemberTransfer::query()->where('idempotency_key', $key)->first();
+                $existing = MemberTransfer::query()->where('idempotency_key', $key)->lockForUpdate()->first();
                 if ($existing) {
                     if ($existing->sender_member_id !== $lockedSender->member_id) {
                         throw new RuntimeException('This idempotency key belongs to another member. No funds were moved.');
+                    }
+                    if ((string) $existing->source_wallet !== $sourceWallet
+                        || bccomp((string) $existing->amount, $amount, 4) !== 0
+                        || $existing->receiver_member_id !== $lockedReceiver->member_id) {
+                        throw new RuntimeException('This idempotency key was already used for a different transfer. No funds were moved.');
                     }
 
                     return $existing;
@@ -110,11 +122,17 @@ class MemberTransferWorkflow
                 $fee = $settings->calculateFee($amount);
                 $total = bcadd($amount, $fee, 4);
 
-                return $this->post($lockedSender, $lockedReceiver, $amount, $fee, $total, $key, (string) $settings->daily_limit);
+                return $this->post($lockedSender, $lockedReceiver, $amount, $fee, $total, $key, (string) $settings->daily_limit, $sourceWallet);
             });
         } catch (QueryException $exception) {
             $existing = MemberTransfer::query()->where('idempotency_key', $key)->first();
             if ($existing && $existing->sender_member_id === $sender->member_id && $this->isUniqueConflict($exception)) {
+                if ((string) $existing->source_wallet !== $sourceWallet
+                    || bccomp((string) $existing->amount, $amount, 4) !== 0
+                    || $existing->receiver_member_id !== $receiver->member_id) {
+                    throw new RuntimeException('This idempotency key was already used for a different transfer. No funds were moved.');
+                }
+
                 return $existing;
             }
 
@@ -144,32 +162,54 @@ class MemberTransferWorkflow
             $amount = bcadd((string) $locked->amount, '0', 4);
             $fee = bcadd((string) $locked->fee_amount, '0', 4);
             $total = bcadd($amount, $fee, 4);
-            $receiverAvailable = $this->funds->available($lockedReceiver);
+            $sourceWallet = $this->storedWallet((string) ($locked->source_wallet ?: MemberTransfer::WALLET));
+            $destinationWallet = $this->storedWallet((string) ($locked->destination_wallet ?: MemberTransfer::WALLET));
+            $receiverAvailable = $destinationWallet === MemberTransfer::ROI
+                ? $this->available($lockedReceiver, MemberTransfer::ROI)
+                : $this->spendable->available($lockedReceiver);
             if (bccomp($receiverAvailable, $amount, 4) === -1) {
                 throw ValidationException::withMessages([
-                    'reason' => 'The receiver no longer has '.$amount.' USDT available in the Working Wallet. No funds were moved.',
+                    'reason' => 'The receiver no longer has '.$amount.' USDT available in the '.$this->walletLabel($destinationWallet).'. No funds were moved.',
                 ]);
             }
 
-            $senderOpening = $this->funds->balance($lockedSender);
-            $receiverOpening = $this->funds->balance($lockedReceiver);
-            $senderClosing = bcadd($senderOpening, $total, 4);
-            $receiverClosing = bcsub($receiverOpening, $amount, 4);
-            if (bccomp($receiverClosing, '0', 4) === -1) {
-                throw ValidationException::withMessages([
-                    'reason' => 'The reversal would take the Working Wallet below 0.0000. No funds were moved.',
-                ]);
+            if ($sourceWallet === MemberTransfer::ROI) {
+                // Historical ROI-source transfers restore the ROI column only.
+                $senderOpening = bcadd((string) ($lockedSender->roi_wallet_amount ?? '0'), '0', 4);
+                $senderClosing = bcadd($senderOpening, $total, 4);
+                $lockedSender->roi_wallet_amount = $senderClosing;
+            } else {
+                $credited = $this->spendable->credit($lockedSender, $total);
+                $senderOpening = $credited['opening'];
+                $senderClosing = $credited['closing'];
             }
-
-            $lockedSender->working_wallet_amount = $senderClosing;
-            $lockedReceiver->working_wallet_amount = $receiverClosing;
+            if ($destinationWallet === MemberTransfer::ROI) {
+                $receiverOpening = bcadd((string) ($lockedReceiver->roi_wallet_amount ?? '0'), '0', 4);
+                $receiverClosing = bcsub($receiverOpening, $amount, 4);
+                if (bccomp($receiverClosing, '0', 4) === -1) {
+                    throw ValidationException::withMessages([
+                        'reason' => 'The reversal would take the ROI Wallet below 0.0000. No funds were moved.',
+                    ]);
+                }
+                $lockedReceiver->roi_wallet_amount = $receiverClosing;
+            } else {
+                try {
+                    $debited = $this->spendable->debit($lockedReceiver, $amount);
+                } catch (RuntimeException) {
+                    throw ValidationException::withMessages([
+                        'reason' => 'The reversal would take the wallet below 0.0000. No funds were moved.',
+                    ]);
+                }
+                $receiverOpening = $debited['opening'];
+                $receiverClosing = $debited['closing'];
+            }
             $lockedSender->save();
             $lockedReceiver->save();
 
             $credit = $this->ledger->append(
                 WalletLedgerDirection::CREDIT,
                 $lockedSender->member_id,
-                MemberTransfer::WALLET,
+                $sourceWallet,
                 $total,
                 $locked->transfer_reference.'-REV-CR',
                 (string) Str::uuid(),
@@ -183,7 +223,7 @@ class MemberTransferWorkflow
             $this->ledger->append(
                 WalletLedgerDirection::DEBIT,
                 $lockedReceiver->member_id,
-                MemberTransfer::WALLET,
+                $destinationWallet,
                 $amount,
                 $locked->transfer_reference.'-REV-DR',
                 (string) Str::uuid(),
@@ -207,28 +247,30 @@ class MemberTransferWorkflow
         });
     }
 
-    private function post(Member $sender, Member $receiver, string $amount, string $fee, string $total, string $key, string $dailyLimit): MemberTransfer
+    private function post(Member $sender, Member $receiver, string $amount, string $fee, string $total, string $key, string $dailyLimit, string $sourceWallet): MemberTransfer
     {
-        $senderAvailable = $this->funds->available($sender);
+        $sourceWallet = $this->sourceWallet($sourceWallet);
+        $destinationWallet = MemberTransfer::WALLET;
+        $senderAvailable = $this->spendable->available($sender);
         if (bccomp($senderAvailable, $total, 4) === -1) {
             throw ValidationException::withMessages([
-                'amount' => 'The available Working Wallet balance is '.$senderAvailable.' USDT.',
+                'amount' => 'The available wallet balance is '.$senderAvailable.' USDT.',
             ]);
         }
         $this->assertDaily($sender, $total, $dailyLimit);
 
-        $senderOpening = $this->funds->balance($sender);
-        $receiverOpening = $this->funds->balance($receiver);
-        $senderClosing = bcsub($senderOpening, $total, 4);
-        $receiverClosing = bcadd($receiverOpening, $amount, 4);
-        if (bccomp($senderClosing, '0', 4) === -1) {
+        try {
+            $debited = $this->spendable->debit($sender, $total);
+        } catch (RuntimeException) {
             throw ValidationException::withMessages([
-                'amount' => 'The transfer would take the Working Wallet below 0.0000.',
+                'amount' => 'The transfer would take the wallet below 0.0000.',
             ]);
         }
-
-        $sender->working_wallet_amount = $senderClosing;
-        $receiver->working_wallet_amount = $receiverClosing;
+        $credited = $this->spendable->credit($receiver, $amount);
+        $senderOpening = $debited['opening'];
+        $senderClosing = $debited['closing'];
+        $receiverOpening = $credited['opening'];
+        $receiverClosing = $credited['closing'];
         $sender->save();
         $receiver->save();
 
@@ -238,8 +280,8 @@ class MemberTransferWorkflow
             'transfer_reference' => $reference,
             'sender_member_id' => $sender->member_id,
             'receiver_member_id' => $receiver->member_id,
-            'source_wallet' => MemberTransfer::WALLET,
-            'destination_wallet' => MemberTransfer::WALLET,
+            'source_wallet' => MemberTransfer::UNIFIED,
+            'destination_wallet' => MemberTransfer::UNIFIED,
             'amount' => $amount,
             'fee_amount' => $fee,
             'currency' => MoneyDisplay::USDT,
@@ -249,37 +291,117 @@ class MemberTransferWorkflow
             'completed_at' => now(),
         ]);
 
-        $debit = $this->ledger->append(
-            WalletLedgerDirection::DEBIT,
-            $sender->member_id,
-            MemberTransfer::WALLET,
-            $total,
-            $reference.'-DR',
-            (string) Str::uuid(),
-            'Member transfer to '.$receiver->member_id.'. Transfer amount '.$amount.' USDT; admin fee '.$fee.' USDT; total debit '.$total.' USDT.',
-            null,
-            $senderOpening,
-            $senderClosing,
-            null,
-            'member:'.$sender->member_id
-        );
+        $debit = null;
+        foreach (['working' => $debited['working'], 'roi' => $debited['roi']] as $column => $part) {
+            if (bccomp($part, '0', 4) !== 1) {
+                continue;
+            }
+            $debit = $this->ledger->append(
+                WalletLedgerDirection::DEBIT,
+                $sender->member_id,
+                $column,
+                $part,
+                $reference.'-DR-'.strtoupper($column),
+                (string) Str::uuid(),
+                'Member transfer to '.$receiver->member_id.'. Transfer amount '.$amount.' USDT; admin fee '.$fee.' USDT; total debit '.$total.' USDT.',
+                null,
+                $senderOpening,
+                $senderClosing,
+                null,
+                'member:'.$sender->member_id,
+                $debit?->id
+            );
+        }
         $this->ledger->append(
             WalletLedgerDirection::CREDIT,
             $receiver->member_id,
-            MemberTransfer::WALLET,
+            'working',
             $amount,
             $reference.'-CR',
             (string) Str::uuid(),
-            'Member transfer from '.$sender->member_id.'. Receiver credit '.$amount.' USDT; admin fee '.$fee.' USDT.',
+            'Member transfer from '.$sender->member_id.' into the wallet. Receiver credit '.$amount.' USDT; admin fee '.$fee.' USDT.',
             null,
             $receiverOpening,
             $receiverClosing,
             null,
             'member:'.$sender->member_id,
-            $debit->id
+            $debit?->id
         );
 
         return $transfer;
+    }
+
+    private function canonicalWallet(string $wallet): string
+    {
+        $wallet = trim($wallet);
+        if ($wallet === '' || in_array($wallet, MemberTransfer::SOURCE_WALLETS, true)) {
+            return MemberTransfer::UNIFIED;
+        }
+
+        throw ValidationException::withMessages([
+            'source_wallet' => 'Transfers use the wallet balance.',
+        ]);
+    }
+
+    private function storedWallet(string $wallet): string
+    {
+        $wallet = trim($wallet);
+        if (in_array($wallet, [MemberTransfer::WALLET, MemberTransfer::ROI, MemberTransfer::UNIFIED], true)) {
+            return $wallet;
+        }
+
+        return MemberTransfer::WALLET;
+    }
+
+    private function sourceWallet(string $wallet): string
+    {
+        return $this->canonicalWallet($wallet);
+    }
+
+    private function walletLabel(string $wallet): string
+    {
+        return match ($wallet) {
+            MemberTransfer::ROI => 'ROI Wallet',
+            MemberTransfer::UNIFIED => 'wallet',
+            default => 'Working Wallet',
+        };
+    }
+
+    private function available(Member $member, string $wallet): string
+    {
+        if ($wallet === MemberTransfer::ROI) {
+            $available = $this->balances->available($member, MemberTransfer::ROI);
+
+            return bccomp($available, '0', 4) === -1 ? '0.0000' : $available;
+        }
+
+        return $this->funds->available($member);
+    }
+
+    private function stored(Member $member, string $wallet): string
+    {
+        if ($wallet === MemberTransfer::ROI) {
+            return bcadd((string) ($member->roi_wallet_amount ?? '0'), '0', 4);
+        }
+
+        return $this->funds->balance($member);
+    }
+
+    private function writeBalance(Member $member, string $wallet, string $closing): void
+    {
+        if (bccomp($closing, '0', 4) === -1) {
+            throw ValidationException::withMessages([
+                'amount' => 'The transfer would take the '.$this->walletLabel($wallet).' below 0.0000.',
+            ]);
+        }
+
+        if ($wallet === MemberTransfer::ROI) {
+            $member->roi_wallet_amount = $closing;
+
+            return;
+        }
+
+        $member->working_wallet_amount = $closing;
     }
 
     /**

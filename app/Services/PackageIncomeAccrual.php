@@ -10,6 +10,7 @@ use App\Models\PackageRoiAccrual;
 use App\Support\WalletLedgerDirection;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 
 class PackageIncomeAccrual
@@ -818,25 +819,27 @@ class PackageIncomeAccrual
             return false;
         }
 
-        $opening = bcadd((string) ($member->roi_wallet_amount ?? '0'), '0', 4);
-        $closing = bcadd($opening, $row['amount'], 4);
-        $member->roi_wallet_amount = $closing;
+        $movement = app(SpendableWallet::class)->credit($member, (string) $row['amount']);
         $member->save();
-        DB::table('package_roi_accruals')->where('id', $accrualId)->update([
+        $accrualUpdate = [
             'status' => 'accrued',
             'updated_at' => now(),
-        ]);
+        ];
+        if (Schema::hasColumn('package_roi_accruals', 'credited_wallet')) {
+            $accrualUpdate['credited_wallet'] = 'working';
+        }
+        DB::table('package_roi_accruals')->where('id', $accrualId)->update($accrualUpdate);
         $this->ledger->append(
             WalletLedgerDirection::CREDIT,
             $member->member_id,
-            'roi',
+            'working',
             $row['amount'],
             $row['reference'],
             $row['reference'],
             $reason,
             (int) $row['purchase_id'],
-            $opening,
-            $closing
+            $movement['opening'],
+            $movement['closing']
         );
 
         return true;

@@ -44,8 +44,15 @@
                     <thead><tr><th>Wallet</th><th>Current balance</th><th>Reserved</th><th>Available</th><th>Total credited</th><th>Total debited</th><th>Withdrawn</th></tr></thead>
                     <tbody id="fundWalletRows">
                     @if ($fundSummary)
-                        @foreach (['roi' => 'ROI Wallet', 'working' => 'Working Wallet', 'activation' => 'Activation Wallet'] as $wallet => $label)
-                            @php($row = $fundSummary['wallets'][$wallet])
+                        @php
+                            $fundWallets = $fundSummary['wallets'];
+                            $combined = [];
+                            foreach (['stored', 'reserved', 'available', 'credited', 'debits', 'paid'] as $field) {
+                                $combined[$field] = bcadd((string) ($fundWallets['working'][$field] ?? '0'), (string) ($fundWallets['roi'][$field] ?? '0'), 4);
+                            }
+                            $fundRows = ['Wallet' => $combined, 'Activation Wallet' => $fundWallets['activation']];
+                        @endphp
+                        @foreach ($fundRows as $label => $row)
                             <tr>
                                 <td>{{ $label }}</td>
                                 <td>{{ \App\Support\MoneyDisplay::usdt($row['stored']) }}</td>
@@ -510,10 +517,22 @@
                         document.getElementById('fundTotalReserved').textContent = 'USDT ' + fund.total.reserved;
                         document.getElementById('fundTotalAvailable').textContent = 'USDT ' + fund.total.available;
                         document.getElementById('fundTotalPaid').textContent = 'USDT ' + fund.total.paid;
-                        const labels = { roi: 'ROI Wallet', working: 'Working Wallet', activation: 'Activation Wallet' };
-                        const rows = Object.keys(labels).map(function (wallet) {
-                            const row = fund.wallets[wallet];
-                            return '<tr><td>' + labels[wallet] + '</td><td>USDT ' + row.stored + '</td><td>USDT ' + row.reserved + '</td><td>USDT ' + row.available + '</td><td>USDT ' + row.credited + '</td><td>USDT ' + row.debits + '</td><td>USDT ' + row.paid + '</td></tr>';
+                        function addMoney(left, right) {
+                            return (Math.round((Number(left) + Number(right)) * 10000) / 10000).toFixed(4);
+                        }
+                        const working = fund.wallets.working;
+                        const roi = fund.wallets.roi;
+                        const wallet = {
+                            stored: addMoney(working.stored, roi.stored),
+                            reserved: addMoney(working.reserved, roi.reserved),
+                            available: addMoney(working.available, roi.available),
+                            credited: addMoney(working.credited, roi.credited),
+                            debits: addMoney(working.debits, roi.debits),
+                            paid: addMoney(working.paid, roi.paid)
+                        };
+                        const rows = [wallet, fund.wallets.activation].map(function (row, index) {
+                            const label = index === 0 ? 'Wallet' : 'Activation Wallet';
+                            return '<tr><td>' + label + '</td><td>USDT ' + row.stored + '</td><td>USDT ' + row.reserved + '</td><td>USDT ' + row.available + '</td><td>USDT ' + row.credited + '</td><td>USDT ' + row.debits + '</td><td>USDT ' + row.paid + '</td></tr>';
                         }).join('');
                         document.getElementById('fundWalletRows').innerHTML = rows;
                         const transactions = member.wallet_transactions || [];

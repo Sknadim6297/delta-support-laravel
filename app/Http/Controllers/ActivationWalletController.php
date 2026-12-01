@@ -5,12 +5,13 @@ namespace App\Http\Controllers;
 use App\Models\ActivationWalletTransaction;
 use App\Models\Member;
 use App\Services\WalletLedgerPoster;
-use App\Services\WorkingWalletFunds;
+use App\Services\SpendableWallet;
 use App\Support\WalletLedgerDirection;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
 
 class ActivationWalletController extends Controller
 {
@@ -51,41 +52,47 @@ class ActivationWalletController extends Controller
                 ->firstOrFail();
 
             $amount = $this->decimalAmount($validated['amount']);
-            $funds = app(WorkingWalletFunds::class);
-            $available = $funds->available($member);
+            $wallet = app(SpendableWallet::class);
+            $available = $wallet->available($member);
             if (bccomp($amount, $available, 4) === 1) {
                 throw ValidationException::withMessages([
-                    'amount' => 'Insufficient Working Wallet balance.',
+                    'amount' => 'Insufficient wallet balance.',
                 ]);
             }
 
-            $workingBalance = $funds->balance($member);
-            $activationBalance = bcadd((string) ($member->activation_wallet_amount ?? '0'), '0', 4);
-            $workingClosing = bcsub($workingBalance, $amount, 4);
-            $activationClosing = bcadd($activationBalance, $amount, 4);
-            if (bccomp($workingClosing, '0', 4) === -1) {
+            $opening = $wallet->stored($member);
+            try {
+                $movement = $wallet->debit($member, $amount);
+            } catch (RuntimeException) {
                 throw ValidationException::withMessages([
-                    'amount' => 'Insufficient Working Wallet balance.',
+                    'amount' => 'Insufficient wallet balance.',
                 ]);
             }
-
-            $member->working_wallet_amount = $workingClosing;
+            $activationBalance = bcadd((string) ($member->activation_wallet_amount ?? '0'), '0', 4);
+            $activationClosing = bcadd($activationBalance, $amount, 4);
             $member->activation_wallet_amount = $activationClosing;
             $member->save();
 
             $reference = $this->generateReference('AW');
-            app(WalletLedgerPoster::class)->append(
-                WalletLedgerDirection::DEBIT,
-                $member->member_id,
-                'working',
-                $amount,
-                $reference,
-                (string) Str::uuid(),
-                'Transfer to Activation Wallet',
-                null,
-                $workingBalance,
-                $workingClosing
-            );
+            $parts = array_filter([
+                'working' => $movement['working'],
+                'roi' => $movement['roi'],
+            ], fn (string $part): bool => bccomp($part, '0', 4) === 1);
+            $split = count($parts) > 1;
+            foreach ($parts as $column => $part) {
+                app(WalletLedgerPoster::class)->append(
+                    WalletLedgerDirection::DEBIT,
+                    $member->member_id,
+                    (string) $column,
+                    $part,
+                    $split ? $reference.'-'.strtoupper((string) $column) : $reference,
+                    (string) Str::uuid(),
+                    'Transfer to Activation Wallet',
+                    null,
+                    $opening,
+                    $movement['closing']
+                );
+            }
 
             return ActivationWalletTransaction::create([
                 'member_id' => $member->member_id,

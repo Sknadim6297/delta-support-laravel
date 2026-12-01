@@ -76,6 +76,7 @@
                                 <dt>Approval date</dt>
                                 <dd>{{ $purchase->status === \App\Models\PackagePurchase::APPROVED && $purchase->reviewed_at ? $purchase->reviewed_at->timezone('Asia/Kolkata')->format('d M Y H:i') : 'Not recorded' }}</dd>
                             </div>
+                            @include('partials.package-roi-chart', ['chart' => \App\Support\PackageOfferChart::forPurchase($purchase)])
                             @php $entitlement = $entitlements[$purchase->id] ?? null; @endphp
                             @if($entitlement && ($entitlement['entitled'] ?? false))
                                 <div>

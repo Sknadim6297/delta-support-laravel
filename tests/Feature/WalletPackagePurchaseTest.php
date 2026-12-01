@@ -50,7 +50,7 @@ class WalletPackagePurchaseTest extends TestCase
         $this->assertSame($purchase->id, $replay->id);
         $this->assertSame(PackagePurchase::PENDING, $purchase->fresh()->status);
         $this->assertSame(PackagePurchase::FUNDING_WORKING_WALLET, $purchase->funding_source);
-        $this->assertSame('working', $purchase->funding_wallet);
+        $this->assertSame('wallet', $purchase->funding_wallet);
         $this->assertSame(PackagePurchaseReservation::ACTIVE, $purchase->walletReservation->status);
         $this->assertSame('40.0000', (string) $purchase->walletReservation->reserved_amount);
         $this->assertSame('100.0000', (string) $member->fresh()->working_wallet_amount);
@@ -311,7 +311,7 @@ class WalletPackagePurchaseTest extends TestCase
         $service = app(PackagePurchaseService::class);
 
         $purchase = $service->submitWallet($member, $package, (string) Str::uuid());
-        $this->assertSame('combined', $purchase->funding_wallet);
+        $this->assertSame('wallet', $purchase->funding_wallet);
         $this->assertSame([
             'working' => '10.0000',
             'roi' => '35.0000',
@@ -336,8 +336,8 @@ class WalletPackagePurchaseTest extends TestCase
             ->assertOk()
             ->assertSeeText('Available to spend')
             ->assertSeeText('USDT 5.3740')
-            ->assertSeeText('Working + ROI (Working first)')
-            ->assertSeeText('Insufficient available Working + ROI balance');
+            ->assertSeeText('Wallet balance')
+            ->assertSeeText('Insufficient available wallet balance');
     }
 
     private function member(string $working, string $roi = '0.0000'): Member

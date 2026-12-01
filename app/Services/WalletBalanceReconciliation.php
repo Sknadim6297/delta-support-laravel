@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\ActivationWalletTransaction;
+use App\Models\WalletConsolidation;
 use App\Models\LevelCommissionTransaction;
 use App\Models\Member;
 use App\Models\MemberTransfer;
@@ -33,17 +34,30 @@ class WalletBalanceReconciliation
      */
     public function inspect(Member $member): array
     {
-        $roiCredits = bcadd(
-            $this->money(RoiTransaction::query()->where('member_id', $member->member_id)->sum('income_amount')),
-            $this->money(PackageRoiAccrual::query()->where('member_id', $member->member_id)->where('status', 'accrued')->sum('amount')),
-            4
+        [$legacyRoi, $legacyCanonical] = $this->splitCredited(
+            RoiTransaction::query()->where('member_id', $member->member_id),
+            'roi_transactions',
+            'income_amount'
         );
+        [$packageRoi, $packageCanonical] = $this->splitCredited(
+            PackageRoiAccrual::query()->where('member_id', $member->member_id)->where('status', 'accrued'),
+            'package_roi_accruals',
+            'amount'
+        );
+        $roiCredits = bcadd($legacyRoi, $packageRoi, 4);
         $workingCredits = bcadd(
             $this->money(LevelCommissionTransaction::query()->where('member_id', $member->member_id)->sum('income_amount')),
             $this->money(PackageLevelAccrual::query()->where('member_id', $member->member_id)->where('status', 'accrued')->sum('amount')),
             4
         );
-        $workingCredits = bcadd($workingCredits, $this->transferCredits($member->member_id), 4);
+        $workingCredits = bcadd($workingCredits, bcadd($legacyCanonical, $packageCanonical, 4), 4);
+        if (Schema::hasTable('wallet_consolidations')) {
+            $workingCredits = bcadd($workingCredits, $this->money(
+                WalletConsolidation::query()->where('member_id', $member->member_id)->sum('roi_before')
+            ), 4);
+        }
+        $roiCredits = bcadd($roiCredits, $this->transferCredits($member->member_id, 'roi'), 4);
+        $workingCredits = bcadd($workingCredits, $this->transferCredits($member->member_id, 'working'), 4);
         $activationCredits = $this->money(ActivationWalletTransaction::query()
             ->where('member_id', $member->member_id)
             ->where('type', 'credit')
@@ -55,7 +69,7 @@ class WalletBalanceReconciliation
 
         return [
             'roi' => $this->line((string) $member->roi_wallet_amount, $roiCredits, $this->ledgerDebits($member->member_id, 'roi'), true, 'ROI Wallet is compared with legacy credits, package accruals, and stored ledger debits. No historical debit was created.'),
-            'working' => $this->line((string) $member->working_wallet_amount, $workingCredits, $this->ledgerDebits($member->member_id, 'working'), true, 'Working Wallet is compared with legacy credits, package accruals, member transfers, and stored ledger debits. No historical debit was created.'),
+            'working' => $this->line((string) $member->working_wallet_amount, $workingCredits, bcadd($this->ledgerDebits($member->member_id, 'working'), $this->ledgerDebits($member->member_id, SpendableWallet::WALLET), 4), true, 'The spendable wallet is compared with level income, ROI credited to this wallet, member transfers, and stored ledger debits.'),
             'activation' => $this->line((string) $member->activation_wallet_amount, $activationCredits, $activationDebits, true, 'Activation Wallet is compared with its own credit and debit rows. A difference is reported and is not corrected.'),
         ];
     }
@@ -116,19 +130,35 @@ class WalletBalanceReconciliation
      * clawback is a ledger debit. A reversed send is added back here, because the
      * original debit row stays in the ledger and ledger credits are not summed.
      */
-    private function transferCredits(string $memberId): string
+    private function transferCredits(string $memberId, string $wallet): string
     {
         if (! Schema::hasTable('member_transfers')) {
             return '0.0000';
         }
 
-        $received = $this->money(MemberTransfer::query()
-            ->where('receiver_member_id', $memberId)
-            ->whereIn('status', [MemberTransfer::COMPLETED, MemberTransfer::REVERSED])
-            ->sum('amount'));
+        $received = '0.0000';
+        if ($wallet === MemberTransfer::WALLET) {
+            $received = $this->money(MemberTransfer::query()
+                ->where('receiver_member_id', $memberId)
+                ->whereIn('status', [MemberTransfer::COMPLETED, MemberTransfer::REVERSED])
+                ->where(function ($query): void {
+                    $query->where('destination_wallet', MemberTransfer::WALLET)
+                        ->orWhere('destination_wallet', SpendableWallet::WALLET)
+                        ->orWhereNull('destination_wallet');
+                })
+                ->sum('amount'));
+        }
+
         $restored = MemberTransfer::query()
             ->where('sender_member_id', $memberId)
-            ->where('status', MemberTransfer::REVERSED);
+            ->where('status', MemberTransfer::REVERSED)
+            ->where(function ($query) use ($wallet): void {
+                $query->where('source_wallet', $wallet);
+                if ($wallet === MemberTransfer::WALLET) {
+                    $query->orWhereNull('source_wallet')
+                        ->orWhere('source_wallet', SpendableWallet::WALLET);
+                }
+            });
         $returned = bcadd(
             $this->money((clone $restored)->sum('amount')),
             $this->money((clone $restored)->sum('fee_amount')),
@@ -136,6 +166,23 @@ class WalletBalanceReconciliation
         );
 
         return bcadd($received, $returned, 4);
+    }
+
+    /**
+     * @return array{0: string, 1: string}
+     */
+    private function splitCredited(object $query, string $table, string $amountColumn): array
+    {
+        if (! Schema::hasColumn($table, 'credited_wallet')) {
+            return [$this->money((clone $query)->sum($amountColumn)), '0.0000'];
+        }
+
+        $canonical = $this->money((clone $query)->whereIn('credited_wallet', ['working', SpendableWallet::WALLET])->sum($amountColumn));
+        $historical = $this->money((clone $query)->where(function ($inner): void {
+            $inner->whereNull('credited_wallet')->orWhere('credited_wallet', 'roi');
+        })->sum($amountColumn));
+
+        return [$historical, $canonical];
     }
 
     private function ledgerDebits(string $memberId, string $wallet): string

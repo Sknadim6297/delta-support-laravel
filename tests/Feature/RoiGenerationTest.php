@@ -85,7 +85,7 @@ class RoiGenerationTest extends TestCase
         $this->assertSame('4.0083', $transaction->income_amount);
         $this->assertSame('5.000', $transaction->rate_percentage);
         $this->assertSame('2026-10-01', $transaction->withdrawable_on->toDateString());
-        $this->assertSame('4.0083', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('4.0083', $member->fresh()->working_wallet_amount);
     }
 
     public function test_multiple_investments_are_processed_and_capped_independently(): void
@@ -122,7 +122,8 @@ class RoiGenerationTest extends TestCase
             'investment_id' => 'INVHIST001',
             'income_amount' => '0.1666',
         ]);
-        $this->assertSame('0.1666', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.1666', $member->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
     }
 
     public function test_partial_final_roi_obeys_combined_cap_and_expires_the_investment(): void
@@ -163,7 +164,8 @@ class RoiGenerationTest extends TestCase
         $this->assertSame('2026-09-02', $transaction->roi_date->toDateString());
         $this->assertSame('0.1666', $transaction->income_amount);
         $this->assertSame('active', $investment->fresh()->status);
-        $this->assertSame('0.1666', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.1666', $member->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
     }
 
     public function test_aged_investment_receives_only_remaining_cap_before_expiring(): void
@@ -198,8 +200,8 @@ class RoiGenerationTest extends TestCase
             (string) LevelCommissionTransaction::query()->where('investment_id', $investment->investment_id)->sum('income_amount'),
             4
         ));
-        $this->assertSame('0.1200', $member->fresh()->roi_wallet_amount);
-        $this->assertSame('299.8800', $member->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('300.0000', $member->fresh()->working_wallet_amount);
     }
 
     public function test_future_dated_investment_starts_roi_the_following_business_day(): void
@@ -240,7 +242,8 @@ class RoiGenerationTest extends TestCase
         $service->generateForDate($date);
 
         $this->assertDatabaseCount('roi_transactions', 1);
-        $this->assertSame('0.1666', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.1666', $member->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
     }
 
     public function test_transaction_failure_rolls_back_roi_wallet_and_investment_changes(): void

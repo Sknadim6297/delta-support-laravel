@@ -60,10 +60,10 @@ class PackageIncomeAccrualTest extends TestCase
         $this->assertSame(1, $first['credited_commissions']);
         $this->assertSame(0, $again['credited_roi']);
         $this->assertSame(0, $again['credited_commissions']);
-        $this->assertSame('0.2500', $buyer->fresh()->roi_wallet_amount);
-        $this->assertSame('0.2500', $sponsor->fresh()->roi_wallet_amount);
-        $this->assertSame('0.0600', $sponsor->fresh()->working_wallet_amount);
-        $this->assertSame('0.0000', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $sponsor->fresh()->roi_wallet_amount);
+        $this->assertSame('0.3100', $sponsor->fresh()->working_wallet_amount);
+        $this->assertSame('0.2500', $buyer->fresh()->working_wallet_amount);
         $this->assertSame(2, PackageRoiAccrual::query()->count());
         $this->assertSame(1, PackageLevelAccrual::query()->count());
         $this->assertSame(1, (int) PackageLevelAccrual::query()->value('level'));
@@ -83,7 +83,8 @@ class PackageIncomeAccrualTest extends TestCase
         $this->assertSame(1, $due['credited_roi']);
         $this->assertSame(0, $due['credited_commissions']);
         $this->assertSame('0.0000', $sponsor->fresh()->working_wallet_amount);
-        $this->assertSame('0.2500', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
     }
 
     public function test_hill_station_roi_and_level_one_use_the_vip_pool(): void
@@ -99,10 +100,10 @@ class PackageIncomeAccrualTest extends TestCase
 
         $this->assertSame(2, $result['credited_roi']);
         $this->assertSame(1, $result['credited_commissions']);
-        $this->assertSame('2.5000', $buyer->fresh()->roi_wallet_amount);
-        $this->assertSame('2.5000', $sponsor->fresh()->roi_wallet_amount);
-        $this->assertSame('0.6000', $sponsor->fresh()->working_wallet_amount);
-        $this->assertSame('0.0000', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame('2.5000', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('3.1000', $sponsor->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $sponsor->fresh()->roi_wallet_amount);
         $this->assertSame('2.4000', PackageLevelAccrual::query()->value('pool_amount'));
         $this->assertSame('25.0000', PackageLevelAccrual::query()->value('rate_percentage'));
     }
@@ -121,8 +122,8 @@ class PackageIncomeAccrualTest extends TestCase
 
         $result = app(PackageIncomeAccrual::class)->accrue('2026-10-11');
 
-        $this->assertSame('0.0600', $sponsor->fresh()->working_wallet_amount);
-        $this->assertSame('0.0900', $grand->fresh()->working_wallet_amount);
+        $this->assertSame('0.3100', $sponsor->fresh()->working_wallet_amount);
+        $this->assertSame('0.3400', $grand->fresh()->working_wallet_amount);
         $this->assertSame('0.0000', $admin->fresh()->working_wallet_amount);
         $this->assertSame(0, PackageLevelAccrual::query()->where('member_id', $admin->member_id)->count());
         $this->assertTrue(collect($result['skipped'])->contains(fn (string $line): bool => str_contains($line, 'Admin root')));

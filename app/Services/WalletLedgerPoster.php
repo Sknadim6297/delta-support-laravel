@@ -137,6 +137,7 @@ class WalletLedgerPoster
         return match ($wallet) {
             'roi' => 'roi_wallet_amount',
             'working' => 'working_wallet_amount',
+            'wallet' => 'working_wallet_amount',
             'activation' => 'activation_wallet_amount',
             default => throw new InvalidArgumentException('Unknown wallet.'),
         };

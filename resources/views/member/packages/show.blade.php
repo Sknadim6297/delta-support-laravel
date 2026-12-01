@@ -64,26 +64,9 @@
                 </x-ui.card>
             @endif
 
-            @if($incomeRule)
-                @php
-                    $displayDaily = \App\Support\PackageReturnDisplay::displayDaily($incomeRule['display_daily'] ?? null, $incomeRule['roi_daily'] ?? null);
-                    $displayMonthly = \App\Support\PackageReturnDisplay::displayMonthly($incomeRule['display_monthly'] ?? null, $incomeRule['display_daily'] ?? null, $incomeRule['roi_daily'] ?? null);
-                    $totalReturn = \App\Support\PackageReturnDisplay::totalReturn($incomeRule['roi_daily'] ?? null, $incomeRule['roi_days'] ?? null, $incomeRule['total_return_cap'] ?? null);
-                @endphp
-                <x-ui.alert type="info">
-                    Display daily {{ $displayDaily }} USDT / monthly illustration {{ $displayMonthly }} USDT.
-                    Accrual daily {{ $incomeRule['roi_daily'] }} USDT for {{ $incomeRule['roi_days'] }} days
-                    @if(!empty($incomeRule['total_return_cap']))
-                        (total return cap {{ $totalReturn }} USDT)
-                    @else
-                        (engine product {{ $totalReturn }} USDT)
-                    @endif.
-                    @if(!empty($incomeRule['commission_days']))
-                        Level commission pool {{ $incomeRule['commission_pool'] }} USDT for {{ $incomeRule['commission_days'] }} days.
-                    @endif
-                    First accrual is approval date + wait days. Skipped or stopped days are not restored by final-day adjustments.
-                </x-ui.alert>
-            @elseif($package->reservesFutureIncome())
+            @php($offerChart = \App\Support\PackageOfferChart::forPackage($package))
+            @include('partials.package-roi-chart', ['chart' => $offerChart])
+            @if(! $offerChart && $package->reservesFutureIncome())
                 <x-ui.alert type="warning">No daily ROI or level-commission amount is stored for this package. It does not credit income.</x-ui.alert>
             @endif
         </div>
@@ -96,27 +79,25 @@
                 </div>
             </dl>
             @if(strcasecmp((string) $package->denomination, 'USDT') === 0)
+                @include('partials.package-roi-chart', ['chart' => $offerChart ?? \App\Support\PackageOfferChart::forPackage($package)])
                 <dl class="ds-package-meta">
-                    <div><dt>Working Wallet available</dt><dd>{{ \App\Support\MoneyDisplay::usdt($workingAvailable) }}</dd></div>
-                    <div><dt>ROI Wallet available</dt><dd>{{ \App\Support\MoneyDisplay::usdt($roiAvailable) }}</dd></div>
-                    <div><dt>Reserved (Working)</dt><dd>{{ \App\Support\MoneyDisplay::usdt($workingReserved) }}</dd></div>
-                    <div><dt>Reserved (ROI)</dt><dd>{{ \App\Support\MoneyDisplay::usdt($roiReserved) }}</dd></div>
                     <div><dt>Available to spend</dt><dd>{{ \App\Support\MoneyDisplay::usdt($spendAvailable) }}</dd></div>
+                    <div><dt>Reserved</dt><dd>{{ \App\Support\MoneyDisplay::usdt(bcadd((string) $workingReserved, (string) $roiReserved, 4)) }}</dd></div>
                 </dl>
                 <form class="ds-pay-form" method="POST" action="{{ route('member.packages.purchase', $package) }}">
                     @csrf
-                    <input type="hidden" name="funding_source" value="working_wallet">
-                    <input type="hidden" name="funding_wallet" value="combined">
+                    <input type="hidden" name="funding_source" value="wallet">
+                    <input type="hidden" name="funding_wallet" value="wallet">
                     <input type="hidden" name="wallet_idempotency_key" value="{{ $walletIdempotencyKey }}">
-                    <p><strong>Funding wallets:</strong> Working + ROI (Working first)</p>
+                    <p><strong>Funding:</strong> Wallet balance</p>
                     <p>Amount to reserve: {{ \App\Support\MoneyDisplay::usdt($package->price_usd) }}</p>
                     @if(bccomp($spendAvailable, (string) $package->price_usd, 4) === -1)
-                        <x-ui.alert type="warning">Insufficient available Working + ROI balance. No reservation will be created.</x-ui.alert>
+                        <x-ui.alert type="warning">Insufficient available wallet balance. No reservation will be created.</x-ui.alert>
                         <button type="submit" disabled>Reserve and Submit for Approval</button>
                     @else
                         <button type="submit">Reserve and Submit for Approval</button>
                     @endif
-                    <p class="ds-package-note">Funds are reserved from Working first, then ROI, until an administrator approves or rejects this purchase. Activation Wallet is not used.</p>
+                    <p class="ds-package-note">The package price is reserved from the wallet until an administrator approves or rejects this purchase. Activation Wallet is not used.</p>
                 </form>
             @else
                 <x-ui.alert type="warning">This package is not USDT-denominated. It cannot be purchased with wallet funds.</x-ui.alert>

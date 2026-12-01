@@ -156,14 +156,53 @@ class PackageIncomeDefinitionResolver
             $version = PackagePlanVersion::query()->find($purchase->package_plan_version_id);
             $definition = $version?->asIncomeDefinition();
             if ($definition !== null) {
-                return $definition + [
+                $payload = $definition + [
                     'source' => self::SOURCE_PURCHASE_VERSION,
                     'package_plan_version_id' => $version->id,
                 ];
+
+                // Only fill omitted Gold/Premium pools when the linked plan still enables Level Income.
+                return $version->level_commission_eligible
+                    ? $this->fillApprovedLevelCommission((string) $purchase->package_code, $payload)
+                    : $payload;
             }
         }
 
-        return $this->forPackageCode((string) $purchase->package_code);
+        $catalog = $this->forPackageCode((string) $purchase->package_code);
+        if ($catalog === null) {
+            return null;
+        }
+
+        $package = Package::query()->where('code', (string) $purchase->package_code)->first();
+        if ($package !== null && ! $package->level_commission_eligible) {
+            return $catalog;
+        }
+
+        return $this->fillApprovedLevelCommission((string) $purchase->package_code, $catalog);
+    }
+
+    /**
+     * New approvals only. Fills a null Gold/Premium pool from the approved chart
+     * definition when the active plan omitted it. Does not fill intentionally
+     * disabled Level Income plans. Does not rewrite an existing purchase snapshot.
+     *
+     * @param  array<string, mixed>  $definition
+     * @return array<string, mixed>
+     */
+    private function fillApprovedLevelCommission(string $packageCode, array $definition): array
+    {
+        $approved = \App\Support\PackageExactReturn::approvedLevelCommission($packageCode);
+        if ($approved === null) {
+            return $definition;
+        }
+        if (($definition['commission_pool'] ?? null) === null) {
+            $definition['commission_pool'] = $approved['commission_pool'];
+        }
+        if (($definition['commission_days'] ?? null) === null) {
+            $definition['commission_days'] = $approved['commission_days'];
+        }
+
+        return $definition;
     }
 
     public function activeVersionForPackage(Package $package): ?PackagePlanVersion

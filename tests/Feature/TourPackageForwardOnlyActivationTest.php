@@ -43,7 +43,7 @@ class TourPackageForwardOnlyActivationTest extends TestCase
         $this->assertSame(0, $dry['roi_records']);
         $this->assertSame(0, $live['roi_records']);
         $this->assertSame(0, PackageRoiAccrual::query()->count());
-        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->working_wallet_amount);
         $this->assertTrue(collect($dry['skipped'])->contains(fn (string $reason): bool => str_contains($reason, 'activation date is missing')));
     }
 
@@ -67,7 +67,7 @@ class TourPackageForwardOnlyActivationTest extends TestCase
         $this->assertSame(1, $live['roi_records']);
         $this->assertSame(0, $repeat['roi_records']);
         $this->assertSame('2026-11-12', PackageRoiAccrual::query()->value('business_date')->toDateString());
-        $this->assertSame('2.5000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $member->fresh()->working_wallet_amount);
         $this->assertSame(0, PackageRoiAccrual::query()->whereDate('business_date', '<', '2026-11-12')->count());
     }
 
@@ -85,7 +85,7 @@ class TourPackageForwardOnlyActivationTest extends TestCase
         CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-15 00:30:00', 'Asia/Kolkata'));
         $ready = app(PackageIncomeAccrual::class)->runControlled('2026-11-15');
         $this->assertSame(1, $ready['roi_records']);
-        $this->assertSame('2.5000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $member->fresh()->working_wallet_amount);
     }
 
     public function test_duration_stays_anchored_to_original_first_accrual_and_is_not_restarted(): void
@@ -121,7 +121,7 @@ class TourPackageForwardOnlyActivationTest extends TestCase
 
         $this->assertSame(0, PackageRoiAccrual::query()->whereDate('business_date', '2026-11-11')->count());
         $this->assertSame(1, PackageRoiAccrual::query()->whereDate('business_date', '2026-11-12')->count());
-        $this->assertSame('2.5000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $member->fresh()->working_wallet_amount);
     }
 
     public function test_dst_roi_002_is_unaffected_when_tour_activation_is_missing(): void
@@ -136,8 +136,8 @@ class TourPackageForwardOnlyActivationTest extends TestCase
         $result = app(PackageIncomeAccrual::class)->runControlled('2026-11-11');
 
         $this->assertSame(1, $result['roi_records']);
-        $this->assertSame('0.2500', $roiMember->fresh()->roi_wallet_amount);
-        $this->assertSame('0.0000', $tourMember->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $roiMember->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $tourMember->fresh()->working_wallet_amount);
         $this->assertSame(0, PackageRoiAccrual::query()->where('package_code', 'DST-TOUR-003')->count());
     }
 

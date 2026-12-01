@@ -14,6 +14,7 @@
                     <th>Reference</th>
                     <th>Date and time</th>
                     <th>Direction</th>
+                    <th>Wallets</th>
                     <th>Counterparty</th>
                     <th class="ds-money">Amount</th>
                     <th class="ds-money">Fee</th>
@@ -31,6 +32,7 @@
                     <td>{{ $transfer->transfer_reference }}</td>
                     <td>{{ $transfer->completed_at?->timezone('Asia/Kolkata')->format('d M Y, H:i') }}</td>
                     <td>{{ $sent ? 'Sent' : 'Received' }}</td>
+                    <td>{{ $transfer->source_wallet === 'roi' ? 'ROI Wallet' : 'Wallet' }} → {{ $transfer->destination_wallet === 'roi' ? 'ROI Wallet' : 'Wallet' }}</td>
                     <td>{{ $sent ? $transfer->receiver_member_id : $transfer->sender_member_id }}</td>
                     <td class="ds-money">{{ \App\Support\MoneyDisplay::usdt($transfer->amount) }}</td>
                     <td class="ds-money">{{ $sent ? \App\Support\MoneyDisplay::usdt($transfer->fee_amount) : '—' }}</td>
@@ -39,7 +41,7 @@
                     <td><a href="{{ route('member.transfers.show', $transfer) }}">Receipt</a></td>
                 </tr>
             @empty
-                <tr><td class="ds-empty-cell" colspan="9">No transfers yet.</td></tr>
+                <tr><td class="ds-empty-cell" colspan="10">No transfers yet.</td></tr>
             @endforelse
             </tbody>
         </table>

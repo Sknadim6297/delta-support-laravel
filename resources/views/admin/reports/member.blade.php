@@ -57,8 +57,15 @@
                     </tr>
                 </thead>
                 <tbody>
-                @foreach (['roi' => 'ROI Wallet', 'working' => 'Working Wallet', 'activation' => 'Activation Wallet'] as $wallet => $label)
-                    @php($row = $fundSummary['wallets'][$wallet])
+                @php
+                    $fundWallets = $fundSummary['wallets'];
+                    $combined = [];
+                    foreach (['stored', 'reserved', 'available', 'credited', 'debits', 'paid'] as $field) {
+                        $combined[$field] = bcadd((string) ($fundWallets['working'][$field] ?? '0'), (string) ($fundWallets['roi'][$field] ?? '0'), 4);
+                    }
+                    $fundRows = ['Wallet' => $combined, 'Activation Wallet' => $fundWallets['activation']];
+                @endphp
+                @foreach ($fundRows as $label => $row)
                     <tr>
                         <td>{{ $label }}</td>
                         <td>{{ \App\Support\MoneyDisplay::usdt($row['stored']) }}</td>
@@ -135,6 +142,7 @@
                     <th>Purchase ID</th>
                     <th>Package</th>
                     <th>Amount</th>
+                    <th>ROI terms</th>
                     <th>Network</th>
                     <th>Transaction ID</th>
                     <th>Submitted</th>
@@ -150,6 +158,16 @@
                     <td>{{ $purchase->reference }}</td>
                     <td>{{ $purchase->package_name }}</td>
                     <td>{{ \App\Support\MoneyDisplay::usdt($purchase->price_usd) }}</td>
+                    <td>
+                        @php($purchaseChart = \App\Support\PackageOfferChart::forPurchase($purchase))
+                        @if (($purchaseChart['kind'] ?? '') === 'missing_entitlement')
+                            No ROI entitlement stored
+                        @elseif ($purchaseChart)
+                            {{ $purchaseChart['heading'] }}: {{ $purchaseChart['daily_label'] }} {{ $purchaseChart['daily_amount'] }} / {{ $purchaseChart['days'] }} days / total {{ $purchaseChart['total_amount'] }}
+                        @else
+                            Not stored
+                        @endif
+                    </td>
                     <td>{{ $purchase->network ?: 'Not stored' }}</td>
                     <td>{{ $purchase->payment_reference }}</td>
                     <td>{{ $purchase->submitted_at?->timezone('Asia/Kolkata')->format('d M Y, H:i') }}</td>
@@ -159,7 +177,7 @@
                     <td>{{ $purchase->rejection_reason }}</td>
                 </tr>
             @empty
-                <tr><td colspan="10">No purchase records found.</td></tr>
+                <tr><td colspan="11">No purchase records found.</td></tr>
             @endforelse
             </tbody>
         </table>

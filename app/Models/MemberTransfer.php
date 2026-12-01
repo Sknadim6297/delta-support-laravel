@@ -14,6 +14,17 @@ class MemberTransfer extends Model
 
     public const WALLET = 'working';
 
+    public const ROI = 'roi';
+
+    public const UNIFIED = 'wallet';
+
+    /** @var list<string> */
+    public const SOURCE_WALLETS = [
+        self::WALLET,
+        self::ROI,
+        self::UNIFIED,
+    ];
+
     /**
      * @var list<string>
      */

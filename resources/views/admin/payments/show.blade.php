@@ -23,6 +23,7 @@
     </x-ui.page-header>
 
     <x-ui.card title="Payment details">
+        @include('partials.package-roi-chart', ['chart' => \App\Support\PackageOfferChart::forPurchase($purchase)])
         <dl class="ds-review-grid">
             <div>
                 <dt>Status</dt>

@@ -21,7 +21,7 @@
             @if ($transferReturn)
                 <div class="ds-pin-banner is-transfer" role="alert">
                     <i class="ri-error-warning-line" aria-hidden="true"></i>
-                    <p>A security PIN is required before Working Wallet funds can be transferred. After this PIN is saved, you return to Transfer Funds.</p>
+                    <p>A security PIN is required before wallet funds can be transferred. After this PIN is saved, you return to Transfer Funds.</p>
                 </div>
             @endif
 

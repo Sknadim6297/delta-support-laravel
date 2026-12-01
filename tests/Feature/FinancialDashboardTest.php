@@ -25,9 +25,8 @@ class FinancialDashboardTest extends TestCase
         $this->withSession(['member_context_id' => $member->member_id])
             ->get(route('member.wallets.overview'))
             ->assertOk()
+            ->assertSeeText('USDT 6.0000')
             ->assertSeeText('USDT 1.5000')
-            ->assertSeeText('USDT 2.5000')
-            ->assertSeeText('USDT 3.5000')
             ->assertDontSeeText('USDT 9.0000')
             ->assertDontSeeText('USD 1.5000');
 
@@ -121,7 +120,7 @@ class FinancialDashboardTest extends TestCase
         $this->actingAs($admin)
             ->get(route('admin.wallets.overview'))
             ->assertOk()
-            ->assertSeeText('USDT 3.2500')
+            ->assertSeeText('USDT 5.5000')
             ->assertSeeText('cannot be fully reconciled')
             ->assertDontSeeText('USD 3.2500')
             ->assertDontSeeText('Force Credit');

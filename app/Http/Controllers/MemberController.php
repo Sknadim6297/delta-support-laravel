@@ -288,6 +288,9 @@ class MemberController extends Controller
                 'remainingBalance' => max(0, $totalInvestment - $withdrawnAmount),
                 'roiWallet' => (float) $member->roi_wallet_amount,
                 'workingWallet' => (float) $member->working_wallet_amount,
+                'walletStored' => app(\App\Services\SpendableWallet::class)->stored($member),
+                'walletAvailable' => app(\App\Services\SpendableWallet::class)->available($member),
+                'walletReserved' => app(\App\Services\SpendableWallet::class)->reserved($member),
                 'salaryWallet' => (float) ($member->salary_wallet_amount ?? 0),
                 'activationWallet' => (float) $member->activation_wallet_amount,
                 'roiIncome' => (float) bcadd(

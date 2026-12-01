@@ -8,7 +8,7 @@ use App\Models\MemberTransfer;
 use App\Services\LocalTestMarker;
 use App\Services\MemberSecurityPin;
 use App\Services\MemberTransferWorkflow;
-use App\Services\WorkingWalletFunds;
+use App\Services\SpendableWallet;
 use App\Support\SecurityPinInput;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -24,7 +24,7 @@ class MemberTransferController extends Controller
 
     public const PIN_RETURN = 'member_transfer_pin_return';
 
-    public function create(Request $request, MemberTransferWorkflow $workflow, WorkingWalletFunds $funds, MemberSecurityPin $pins, LocalTestMarker $marker): View|RedirectResponse
+    public function create(Request $request, MemberTransferWorkflow $workflow, SpendableWallet $wallet, MemberSecurityPin $pins, LocalTestMarker $marker): View|RedirectResponse
     {
         $member = $this->member($request);
         if (! $pins->hasPin($member)) {
@@ -32,7 +32,7 @@ class MemberTransferController extends Controller
 
             return redirect()
                 ->route('member.security-pin')
-                ->with('status', 'Set a security PIN before you can transfer Working Wallet funds.');
+                ->with('status', 'Set a security PIN before you can transfer wallet funds.');
         }
 
         $request->session()->forget(self::PIN_RETURN);
@@ -40,7 +40,7 @@ class MemberTransferController extends Controller
         return view('member.transfers.create', [
             'member' => $member,
             'enabled' => $workflow->enabled(),
-            'available' => $funds->available($member),
+            'available' => $wallet->available($member),
             'settings' => $workflow->settings(),
             'canSend' => $member->status === 'active' && ! $marker->isEmail($member->email),
         ]);
@@ -73,16 +73,28 @@ class MemberTransferController extends Controller
 
             return redirect()
                 ->route('member.security-pin')
-                ->with('status', 'Set a security PIN before you can transfer Working Wallet funds.');
+                ->with('status', 'Set a security PIN before you can transfer wallet funds.');
         }
 
+        $postedWallet = $request->input('source_wallet');
+        if ($postedWallet !== null && $postedWallet !== '' && ! in_array((string) $postedWallet, MemberTransfer::SOURCE_WALLETS, true)) {
+            throw ValidationException::withMessages([
+                'source_wallet' => 'Transfers use the wallet balance.',
+            ]);
+        }
+        $request->merge([
+            'source_wallet' => in_array((string) $postedWallet, MemberTransfer::SOURCE_WALLETS, true)
+                ? (string) $postedWallet
+                : MemberTransfer::WALLET,
+        ]);
         $validated = $request->validate([
             'receiver_member_id' => ['required', 'string', 'max:32'],
             'amount' => ['required', 'string', 'max:24'],
+            'source_wallet' => ['required', 'in:'.implode(',', MemberTransfer::SOURCE_WALLETS)],
         ]);
 
         try {
-            $quote = $workflow->quote($member, $validated['receiver_member_id'], $validated['amount']);
+            $quote = $workflow->quote($member, $validated['receiver_member_id'], $validated['amount'], $validated['source_wallet']);
         } catch (RuntimeException $exception) {
             return back()->withErrors(['transfer' => $exception->getMessage()])->withInput();
         }
@@ -93,6 +105,9 @@ class MemberTransferController extends Controller
             'amount' => $quote['amount'],
             'fee' => $quote['fee'],
             'total' => $quote['total'],
+            'source_wallet' => $quote['source_wallet'],
+            'destination_wallet' => $quote['destination_wallet'],
+            'recipient_credit' => $quote['recipient_credit'],
             'idempotency_key' => (string) Str::uuid(),
         ]);
 
@@ -130,7 +145,8 @@ class MemberTransferController extends Controller
         ]);
         if ($validated['receiver_member_id'] !== $preview['receiver_member_id']
             || bccomp($this->postedAmount($validated['amount']), $preview['amount'], 4) !== 0
-            || $validated['idempotency_key'] !== $preview['idempotency_key']) {
+            || $validated['idempotency_key'] !== $preview['idempotency_key']
+            || (string) $request->input('source_wallet', $preview['source_wallet']) !== $preview['source_wallet']) {
             throw ValidationException::withMessages([
                 'transfer' => 'Review the transfer again before confirming it.',
             ]);
@@ -140,6 +156,7 @@ class MemberTransferController extends Controller
             $transfer = $workflow->execute($member, [
                 'receiver_member_id' => $preview['receiver_member_id'],
                 'amount' => $preview['amount'],
+                'source_wallet' => $preview['source_wallet'],
                 'idempotency_key' => $preview['idempotency_key'],
                 'security_pin' => $validated['security_pin'],
             ]);
@@ -199,12 +216,19 @@ class MemberTransferController extends Controller
             return null;
         }
 
+        $source = in_array((string) ($preview['source_wallet'] ?? MemberTransfer::WALLET), MemberTransfer::SOURCE_WALLETS, true)
+            ? (string) $preview['source_wallet']
+            : MemberTransfer::WALLET;
+
         return [
             'receiver_member_id' => (string) $preview['receiver_member_id'],
             'receiver_name' => (string) $preview['receiver_name'],
             'amount' => (string) $preview['amount'],
             'fee' => (string) $preview['fee'],
             'total' => (string) $preview['total'],
+            'source_wallet' => $source,
+            'destination_wallet' => MemberTransfer::WALLET,
+            'recipient_credit' => (string) ($preview['recipient_credit'] ?? $preview['amount']),
             'idempotency_key' => (string) $preview['idempotency_key'],
         ];
     }

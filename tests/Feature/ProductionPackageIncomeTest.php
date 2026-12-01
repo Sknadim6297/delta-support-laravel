@@ -88,9 +88,10 @@ class ProductionPackageIncomeTest extends TestCase
         $this->assertSame(2, $live['roi_records']);
         $this->assertSame(0, $repeat['roi_records']);
         $this->assertSame(2, PackageRoiAccrual::query()->count());
-        $this->assertSame('0.2500', $roiMember->fresh()->roi_wallet_amount);
-        $this->assertSame('2.5000', $tourMember->fresh()->roi_wallet_amount);
-        $this->assertSame(2, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
+        $this->assertSame('0.2500', $roiMember->fresh()->working_wallet_amount);
+        $this->assertSame('2.5000', $tourMember->fresh()->working_wallet_amount);
+        $this->assertSame(2, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame(0, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
     }
 
     public function test_eligibility_and_dry_run_agree_before_the_wait_ends(): void
@@ -107,7 +108,7 @@ class ProductionPackageIncomeTest extends TestCase
         $dry = app(PackageIncomeAccrual::class)->runControlled('2026-11-05', true);
         $this->assertSame(0, $dry['roi_records']);
         $this->assertSame(0, PackageRoiAccrual::query()->count());
-        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->working_wallet_amount);
     }
 
     private function arm(): void

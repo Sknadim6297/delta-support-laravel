@@ -101,13 +101,6 @@ class PackagePurchaseFunds
             fn (string $amount): bool => bccomp($amount, '0', 4) === 1
         ));
 
-        if ($wallets === ['working']) {
-            return 'working';
-        }
-        if ($wallets === ['roi']) {
-            return 'roi';
-        }
-
-        return 'combined';
+        return 'wallet';
     }
 }

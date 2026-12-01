@@ -16,6 +16,7 @@
             <x-ui.badge :tone="$purchase->statusTone()">{{ $purchase->statusLabel() }}</x-ui.badge>
             <x-ui.badge :tone="$purchase->status === \App\Models\PackagePurchase::APPROVED ? 'success' : 'muted'">{{ $purchase->activationLabel() }}</x-ui.badge>
         </div>
+        @include('partials.package-roi-chart', ['chart' => \App\Support\PackageOfferChart::forPurchase($purchase)])
         <dl class="ds-review-grid">
             <div>
                 <dt>Package</dt>

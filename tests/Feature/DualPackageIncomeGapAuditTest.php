@@ -84,8 +84,8 @@ class DualPackageIncomeGapAuditTest extends TestCase
         $this->assertStringContainsString('not authorized', $tourLine['block_reason']);
 
         $this->assertSame(0, PackageRoiAccrual::query()->count());
-        $this->assertSame('0.0000', $roiMember->fresh()->roi_wallet_amount);
-        $this->assertSame('0.0000', $tourMember->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $roiMember->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $tourMember->fresh()->working_wallet_amount);
     }
 
     public function test_both_packages_post_once_when_authorized_and_armed_and_are_idempotent(): void
@@ -117,8 +117,8 @@ class DualPackageIncomeGapAuditTest extends TestCase
 
         $this->assertSame(2, $first['roi_records']);
         $this->assertSame(0, $second['roi_records']);
-        $this->assertSame('0.2500', $roiMember->fresh()->roi_wallet_amount);
-        $this->assertSame('2.5000', $tourMember->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $roiMember->fresh()->working_wallet_amount);
+        $this->assertSame('2.5000', $tourMember->fresh()->working_wallet_amount);
         $this->assertSame(2, PackageRoiAccrual::query()->where('status', 'accrued')->count());
     }
 

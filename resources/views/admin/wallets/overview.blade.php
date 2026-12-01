@@ -23,11 +23,8 @@
         </div>
     @endif
     <div class="ds-stat-grid">
-        <a class="ds-stat-link" href="{{ route('admin.wallets.show', ['wallet' => 'roi']) }}">
-            <x-ui.stat icon="ri-line-chart-line" tone="teal" label="ROI Wallet" :value="\App\Support\MoneyDisplay::usdt($totals['roi'])" hint="Open member balances" />
-        </a>
         <a class="ds-stat-link" href="{{ route('admin.wallets.show', ['wallet' => 'working']) }}">
-            <x-ui.stat icon="ri-briefcase-line" tone="violet" label="Working Wallet" :value="\App\Support\MoneyDisplay::usdt($totals['working'])" hint="Open member balances" />
+            <x-ui.stat icon="ri-wallet-3-line" tone="teal" label="Wallet" :value="\App\Support\MoneyDisplay::usdt(bcadd($totals['working'], $totals['roi'], 4))" hint="Spendable balance. Activation Wallet is separate." />
         </a>
         <a class="ds-stat-link" href="{{ route('admin.wallets.show', ['wallet' => 'activation']) }}">
             <x-ui.stat icon="ri-flashlight-line" tone="amber" label="Activation Wallet" :value="\App\Support\MoneyDisplay::usdt($totals['activation'])" hint="Open member balances" />
@@ -58,8 +55,7 @@
                 <tr>
                     <th>Member</th>
                     <th>Name</th>
-                    <th class="ds-money">ROI Wallet</th>
-                    <th class="ds-money">Working Wallet</th>
+                    <th class="ds-money">Wallet</th>
                     <th class="ds-money">Activation Wallet</th>
                 </tr>
             </thead>
@@ -68,12 +64,11 @@
                 <tr>
                     <td>{{ $member->member_id }}</td>
                     <td>{{ $member->member_name }} @if (str_ends_with(strtolower((string) $member->email), '@local-test.invalid'))<x-ui.badge tone="warning">Local test</x-ui.badge>@endif</td>
-                    <td class="ds-money">{{ \App\Support\MoneyDisplay::usdt($member->roi_wallet_amount) }}</td>
-                    <td class="ds-money">{{ \App\Support\MoneyDisplay::usdt($member->working_wallet_amount) }}</td>
+                    <td class="ds-money">{{ \App\Support\MoneyDisplay::usdt(bcadd((string) $member->working_wallet_amount, (string) $member->roi_wallet_amount, 4)) }}</td>
                     <td class="ds-money">{{ \App\Support\MoneyDisplay::usdt($member->activation_wallet_amount) }}</td>
                 </tr>
             @empty
-                <tr><td class="ds-empty-cell" colspan="5">No members match this search.</td></tr>
+                <tr><td class="ds-empty-cell" colspan="4">No members match this search.</td></tr>
             @endforelse
             </tbody>
         </table>

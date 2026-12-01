@@ -41,8 +41,20 @@
                     $managed = $adminRoiById[$package->id] ?? ['daily' => null, 'days' => null];
                     $daily = $managed['daily'] ?? null;
                     $days = $managed['days'] ?? null;
-                    $monthly = $daily ? \App\Support\PackageReturnDisplay::monthlyReturn((string) $daily) : null;
-                    $total = ($daily && $days) ? \App\Support\PackageReturnDisplay::totalReturn((string) $daily, (int) $days) : null;
+                    $plan = $package->activePlanVersion;
+                    $displayDaily = $plan && $plan->display_daily !== null && $plan->display_daily !== ''
+                        ? \App\Support\PackageOfferChart::chartMoney((string) $plan->display_daily)
+                        : null;
+                    $displayMonthly = $plan && $plan->display_monthly !== null && $plan->display_monthly !== ''
+                        ? \App\Support\PackageOfferChart::chartMoney((string) $plan->display_monthly)
+                        : null;
+                    $cap = $plan && $plan->total_return_cap !== null && $plan->total_return_cap !== ''
+                        ? \App\Support\PackageOfferChart::chartMoney((string) $plan->total_return_cap)
+                        : null;
+                    $monthly = $displayMonthly
+                        ?: ($daily ? \App\Support\PackageReturnDisplay::monthlyReturn((string) $daily) : null);
+                    $total = $cap
+                        ?: (($daily && $days) ? \App\Support\PackageReturnDisplay::totalReturn((string) $daily, (int) $days) : null);
                     $auto = $autoRoiById[$package->id] ?? null;
                     $tourOnly = $package->package_type === \App\Models\Package::TYPE_TOUR;
                 @endphp
@@ -59,7 +71,12 @@
                         @endif
                     </td>
                     <td>{{ \App\Support\PackageValidityDisplay::label($package->activePlanVersion ?? $package) }}</td>
-                    <td>{{ $tourOnly ? '—' : ($daily ? $daily.' USDT' : 'Not set') }}</td>
+                    <td>
+                        {{ $tourOnly ? '—' : ($daily ? $daily.' USDT' : 'Not set') }}
+                        @if (! $tourOnly && $displayDaily)
+                            <div><small>Display {{ $displayDaily }} USDT</small></div>
+                        @endif
+                    </td>
                     <td>{{ $tourOnly ? '—' : ($days ?? '—') }}</td>
                     <td>{{ $tourOnly ? '—' : ($monthly ? $monthly.' USDT' : '—') }}</td>
                     <td>{{ $tourOnly ? '—' : ($total ? $total.' USDT' : '—') }}</td>

@@ -98,6 +98,44 @@
         margin-bottom: 14px;
     }
 
+    .ds-roi-chart-block {
+        margin: 0 0 14px;
+    }
+
+    .ds-roi-chart-heading {
+        margin: 0 0 8px;
+        font-size: 14px;
+        font-weight: 750;
+    }
+
+    .ds-roi-chart {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(132px, 1fr));
+        gap: 10px 14px;
+        margin: 0;
+    }
+
+    .ds-roi-chart div {
+        min-width: 0;
+    }
+
+    .ds-roi-chart dt {
+        font-size: 12px;
+        font-weight: 650;
+    }
+
+    .ds-roi-chart dd {
+        margin: 2px 0 0;
+        font-size: 15px;
+        font-weight: 750;
+        overflow-wrap: anywhere;
+    }
+
+    .ds-roi-chart-note {
+        margin: 8px 0 0;
+        font-size: 13px;
+    }
+
     .ds-package-body .ds-btn {
         margin-top: 8px;
     }

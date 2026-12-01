@@ -47,9 +47,7 @@
 
             <li class="pv-nav-section"><span class="pv-nav-section-label">Finance</span></li>
             <x-navigation.panel-group icon="ri-wallet-3-line" label="Earnings" :open="request()->routeIs('member.wallets.*', 'member.income.*', 'member.eligibility', 'member.transfers.*')">
-                <x-navigation.panel-link :href="route('member.wallets.overview')" :active="request()->routeIs('member.wallets.overview')">My Wallets</x-navigation.panel-link>
-                <x-navigation.panel-link :href="route('member.wallets.show', ['wallet' => 'roi'])" :active="request()->routeIs('member.wallets.show') && request()->route('wallet') === 'roi'">ROI Wallet</x-navigation.panel-link>
-                <x-navigation.panel-link :href="route('member.wallets.show', ['wallet' => 'working'])" :active="request()->routeIs('member.wallets.show') && request()->route('wallet') === 'working'">Working Wallet</x-navigation.panel-link>
+                <x-navigation.panel-link :href="route('member.wallets.overview')" :active="request()->routeIs('member.wallets.overview', 'member.wallets.show')">Wallet</x-navigation.panel-link>
                 <x-navigation.panel-link :href="route('member.transfers.create')" :active="request()->routeIs('member.transfers.create', 'member.transfers.confirm')">Transfer Funds</x-navigation.panel-link>
                 <x-navigation.panel-link :href="route('member.transfers.history')" :active="request()->routeIs('member.transfers.history', 'member.transfers.show')">Transfer History</x-navigation.panel-link>
                 <x-navigation.panel-link :href="route('member.income.roi')" :active="request()->routeIs('member.income.roi')">My ROI History</x-navigation.panel-link>

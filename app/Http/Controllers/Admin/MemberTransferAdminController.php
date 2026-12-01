@@ -156,7 +156,7 @@ class MemberTransferAdminController extends Controller
 
         return response()->streamDownload(function () use ($transfers): void {
             $output = fopen('php://output', 'w');
-            fputcsv($output, ['Reference', 'Business date', 'Completed at', 'Sender', 'Receiver', 'Amount', 'Fee', 'Currency', 'Status']);
+            fputcsv($output, ['Reference', 'Business date', 'Completed at', 'Sender', 'Receiver', 'Source wallet', 'Destination wallet', 'Amount', 'Fee', 'Currency', 'Status']);
             foreach ($transfers as $transfer) {
                 fputcsv($output, [
                     $this->csv($transfer->transfer_reference),
@@ -164,6 +164,8 @@ class MemberTransferAdminController extends Controller
                     $transfer->completed_at?->timezone('Asia/Kolkata')->format('Y-m-d H:i:s'),
                     $this->csv($transfer->sender_member_id),
                     $this->csv($transfer->receiver_member_id),
+                    $this->csv((string) $transfer->source_wallet),
+                    $this->csv((string) $transfer->destination_wallet),
                     MoneyDisplay::amount($transfer->amount),
                     MoneyDisplay::amount($transfer->fee_amount),
                     $transfer->currency,

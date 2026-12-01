@@ -67,7 +67,7 @@ class TourFinancialRecoveryTest extends TestCase
         $this->assertSame('5.0000', $nov16['roi_amount']);
         $this->assertSame('4.8000', $nov16['commission_pool_amount']);
         $this->assertSame(0, PackageRoiAccrual::query()->count());
-        $this->assertSame('0.0000', $a->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $a->fresh()->working_wallet_amount);
     }
 
     public function test_refuses_dates_before_activation_floor(): void
@@ -142,7 +142,7 @@ class TourFinancialRecoveryTest extends TestCase
             '--rules-confirmed' => HistoricalFinancialRecovery::RULES_CONFIRM,
         ])->assertFailed();
 
-        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->working_wallet_amount);
     }
 
     public function test_apply_credits_tour_roi_once_and_is_idempotent(): void
@@ -169,10 +169,10 @@ class TourFinancialRecoveryTest extends TestCase
         ])->assertSuccessful();
 
         $this->assertSame(2, PackageRoiAccrual::query()->where('package_code', 'DST-TOUR-003')->where('status', 'accrued')->count());
-        $this->assertSame(2, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
-        $this->assertSame('2.5000', $a->fresh()->roi_wallet_amount);
-        $this->assertSame('2.5000', $b->fresh()->roi_wallet_amount);
-        $this->assertSame('0.0000', $standard->fresh()->roi_wallet_amount);
+        $this->assertSame(2, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame('2.5000', $a->fresh()->working_wallet_amount);
+        $this->assertSame('2.5000', $b->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $standard->fresh()->working_wallet_amount);
         $this->assertSame(0, PackageRoiAccrual::query()->where('package_code', 'DST-ROI-002')->count());
 
         $this->artisan('financial:recover-tour', [
@@ -184,8 +184,8 @@ class TourFinancialRecoveryTest extends TestCase
         ])->assertSuccessful();
 
         $this->assertSame(2, PackageRoiAccrual::query()->where('status', 'accrued')->count());
-        $this->assertSame(2, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
-        $this->assertSame('2.5000', $a->fresh()->roi_wallet_amount);
+        $this->assertSame(2, WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame('2.5000', $a->fresh()->working_wallet_amount);
         $this->assertSame(2, FinancialTourRecoveryRun::query()->where('mode', 'apply')->count());
         $this->assertSame(2, FinancialTourRecoveryRun::query()->where('mode', 'apply')->where('status', 'succeeded')->count());
     }
@@ -224,7 +224,7 @@ class TourFinancialRecoveryTest extends TestCase
         $result = app(PackageIncomeAccrual::class)->runTourRecovery('2026-11-16', false);
         $this->assertSame(1, $result['roi_records']);
         $this->assertGreaterThanOrEqual(1, $result['commission_records']);
-        $this->assertSame('2.5000', $source->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $source->fresh()->working_wallet_amount);
         $this->assertSame('accrued', PackageRoiAccrual::query()->value('status'));
         $this->assertSame(1, PackageRoiAccrual::query()->count());
         $this->assertGreaterThanOrEqual(1, PackageLevelAccrual::query()->where('status', 'accrued')->count());
@@ -233,7 +233,7 @@ class TourFinancialRecoveryTest extends TestCase
         $this->assertSame(0, $second['roi_records']);
         $this->assertSame(0, $second['commission_records']);
         $this->assertSame(1, PackageRoiAccrual::query()->count());
-        $this->assertSame(1, WalletLedgerEntry::query()->where('wallet', 'roi')->where('member_id', $source->member_id)->count());
+        $this->assertSame(1, WalletLedgerEntry::query()->where('wallet', 'working')->where('member_id', $source->member_id)->count());
     }
 
     public function test_emergency_stop_blocks_apply_but_allows_preview(): void
@@ -263,7 +263,7 @@ class TourFinancialRecoveryTest extends TestCase
             '--rules-confirmed' => TourFinancialRecovery::RULES_CONFIRM,
         ])->assertFailed();
 
-        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->working_wallet_amount);
     }
 
     public function test_concurrent_lock_blocks_tour_recovery_day(): void
@@ -284,7 +284,7 @@ class TourFinancialRecoveryTest extends TestCase
         } finally {
             $lock->release();
         }
-        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->working_wallet_amount);
     }
 
     public function test_unarmed_automation_blocks_apply_while_preview_still_reports_liability(): void
@@ -314,7 +314,7 @@ class TourFinancialRecoveryTest extends TestCase
             '--rules-confirmed' => TourFinancialRecovery::RULES_CONFIRM,
         ])->assertFailed();
 
-        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->working_wallet_amount);
         $this->assertSame(0, PackageRoiAccrual::query()->where('status', 'accrued')->count());
     }
 
@@ -340,7 +340,7 @@ class TourFinancialRecoveryTest extends TestCase
 
         $result = app(TourFinancialRecovery::class)->apply('2026-11-16');
         $this->assertSame('succeeded', $result['status']);
-        $this->assertSame('2.5000', $source->fresh()->roi_wallet_amount);
+        $this->assertSame('2.5000', $source->fresh()->working_wallet_amount);
         $this->assertTrue(bccomp((string) $sponsor->fresh()->working_wallet_amount, '0', 4) === 1);
         $this->assertSame(
             $preview['totals']['commission_amount'],

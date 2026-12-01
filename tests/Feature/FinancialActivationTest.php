@@ -97,8 +97,8 @@ class FinancialActivationTest extends TestCase
         $this->assertSame(1, $credited['roi_records']);
         $this->assertSame(0, $repeat['roi_records']);
         $this->assertSame('accrued', PackageRoiAccrual::query()->value('status'));
-        $this->assertSame('0.2500', $member->fresh()->roi_wallet_amount);
-        $this->assertSame('0.0000', $member->fresh()->working_wallet_amount);
+        $this->assertSame('0.0000', $member->fresh()->roi_wallet_amount);
+        $this->assertSame('0.2500', $member->fresh()->working_wallet_amount);
         $this->assertSame('0.0000', $demo->fresh()->roi_wallet_amount);
         $this->assertSame(1, WalletLedgerEntry::query()->count());
         $entry = WalletLedgerEntry::query()->firstOrFail();

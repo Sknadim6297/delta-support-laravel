@@ -45,6 +45,7 @@
     </x-ui.card>
 
     <x-ui.card title="Effective income definition" subtitle="Read-only resolver output used by the Daily ROI engine adapter">
+        @include('partials.package-roi-chart', ['chart' => \App\Support\PackageOfferChart::forPackage($package)])
         @if ($incomeRule)
             <p>Daily ROI {{ $incomeRule['roi_daily'] }} USDT × {{ $incomeRule['roi_days'] }} days = {{ bcmul($incomeRule['roi_daily'], (string) $incomeRule['roi_days'], 4) }} USDT</p>
             <p>Source: {{ $incomeRule['source'] ?? 'unknown' }}</p>

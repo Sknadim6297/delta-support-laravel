@@ -64,7 +64,7 @@ class PackageIncomeAdministrationTest extends TestCase
 
         $this->assertSame(2, PackageIncomeRun::query()->where('status', PackageIncomeRun::REFUSED)->count());
         $this->assertSame(0, PackageRoiAccrual::query()->count());
-        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->working_wallet_amount);
         $this->assertSame('99.0000', PackagePurchase::query()->value('price_usd'));
         Log::shouldHaveReceived('warning')->twice();
 
@@ -90,7 +90,7 @@ class PackageIncomeAdministrationTest extends TestCase
         $this->assertSame(1, PackageIncomeRun::query()->where('status', PackageIncomeRun::FAILED)->count());
         $this->assertSame(0, PackageRoiAccrual::query()->count());
         $this->assertSame(0, PackageLevelAccrual::query()->count());
-        $this->assertSame('0.0000', $buyer->fresh()->roi_wallet_amount);
+        $this->assertSame('0.0000', $buyer->fresh()->working_wallet_amount);
         $this->assertSame('0.0000', $buyer->fresh()->working_wallet_amount);
     }
 
@@ -117,8 +117,8 @@ class PackageIncomeAdministrationTest extends TestCase
         $this->assertSame(0, $runs[1]->credited_commissions);
         $this->assertSame(2, PackageRoiAccrual::query()->count());
         $this->assertSame(1, PackageLevelAccrual::query()->count());
-        $this->assertSame('2.5000', $buyer->fresh()->roi_wallet_amount);
-        $this->assertSame('0.6000', $sponsor->fresh()->working_wallet_amount);
+        $this->assertSame('2.5000', $buyer->fresh()->working_wallet_amount);
+        $this->assertSame('3.1000', $sponsor->fresh()->working_wallet_amount);
         $this->assertSame('99.0000', PackagePurchase::query()->where('member_id', $buyer->member_id)->value('price_usd'));
     }
 
