@@ -252,6 +252,19 @@ return [
             FILTER_VALIDATE_BOOLEAN
         ),
         /*
+        | Separate gates for the 20 historical missing-ROI purchase remediations.
+        | Overlays do not rewrite immutable term rows. Missed ROI posting stays off
+        | until its own written approval. Tour-only IDs 48–51 remain excluded.
+        */
+        'roi_entitlement_correction_authorized' => filter_var(
+            env('DELTASUPPORT_ROI_ENTITLEMENT_CORRECTION_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        'roi_missed_posting_authorized' => filter_var(
+            env('DELTASUPPORT_ROI_MISSED_POSTING_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        /*
         | Client-confirmed ROI wait for FUTURE purchases under chart plans only.
         | Example: approved 1 Dec → first eligible ROI 10 Dec (approval + 9 days).
         | Does not change package_income.wait_days (legacy 10) used by historical

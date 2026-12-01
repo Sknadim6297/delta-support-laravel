@@ -36,6 +36,8 @@ class PackageIncomeDefinitionResolver
 
     public const SOURCE_ENTITLEMENT_CORRECTION = 'level_income_entitlement_correction';
 
+    public const SOURCE_ROI_ENTITLEMENT_CORRECTION = 'roi_entitlement_correction';
+
     /**
      * @return array{roi_daily: string, roi_days: int, commission_pool: ?string, commission_days: ?int, source: string, package_plan_version_id: ?int}|null
      */
@@ -108,12 +110,19 @@ class PackageIncomeDefinitionResolver
     public function forPurchase(PackagePurchase $purchase): ?array
     {
         $definition = null;
+        $emptyTermLock = false;
         $term = $this->incomeTermRow($purchase);
         if ($term !== null) {
             $definition = $this->definitionFromIncomeTerm($term);
+            // Empty stub terms intentionally lock out legacy/catalog invention.
+            // Audited ROI overlays below are the only unlock path for those rows.
+            if ($definition === null) {
+                $emptyTermLock = true;
+            }
         }
 
         if ($definition === null
+            && ! $emptyTermLock
             && Schema::hasColumn('package_purchases', 'package_plan_version_id')
             && $purchase->package_plan_version_id) {
             $version = PackagePlanVersion::query()->find($purchase->package_plan_version_id);
@@ -126,14 +135,8 @@ class PackageIncomeDefinitionResolver
             }
         }
 
-        // Income-term row exists but ROI fields are empty/invalid: locked without ROI.
-        // Do not inherit a later catalog authorization.
-        if ($definition === null && $term !== null) {
-            return null;
-        }
-
-        if ($definition === null) {
-            // No term and no linked version: only legacy config codes (historical GOLD/PREMIUM).
+        if ($definition === null && ! $emptyTermLock) {
+            // No term/version ROI: only legacy config codes (historical GOLD/PREMIUM).
             $legacy = $this->legacyConfig((string) $purchase->package_code);
             if ($legacy !== null) {
                 $definition = $legacy + [
@@ -143,7 +146,55 @@ class PackageIncomeDefinitionResolver
             }
         }
 
-        return $definition === null ? null : $this->applyLevelIncomeEntitlementCorrection($purchase, $definition);
+        // Audited ROI overlays may restore entitlement when term ROI fields were null.
+        $definition = $this->applyRoiEntitlementCorrection($purchase, $definition);
+        if ($definition === null) {
+            return null;
+        }
+
+        return $this->applyLevelIncomeEntitlementCorrection($purchase, $definition);
+    }
+
+    /**
+     * Overlay audited ROI entitlement corrections without rewriting term rows.
+     *
+     * @param  array<string, mixed>|null  $definition
+     * @return array<string, mixed>|null
+     */
+    private function applyRoiEntitlementCorrection(PackagePurchase $purchase, ?array $definition): ?array
+    {
+        if (! Schema::hasTable('package_roi_entitlement_corrections')) {
+            return $definition;
+        }
+
+        $correction = \App\Models\PackageRoiEntitlementCorrection::query()
+            ->where('package_purchase_id', $purchase->id)
+            ->first();
+        if ($correction === null) {
+            return $definition;
+        }
+
+        $definition ??= [
+            'commission_pool' => null,
+            'commission_days' => null,
+            'package_plan_version_id' => $purchase->package_plan_version_id,
+        ];
+
+        $definition['roi_daily'] = bcadd((string) $correction->roi_daily, '0', 4);
+        $definition['roi_days'] = (int) $correction->roi_days;
+        $definition['total_return_cap'] = bcadd((string) $correction->total_return_cap, '0', 4);
+        $definition['final_day_amount'] = bcadd((string) $correction->final_day_amount, '0', 4);
+        $definition['rounding_policy'] = (string) $correction->rounding_policy;
+        $definition['display_daily'] = $correction->display_daily !== null
+            ? bcadd((string) $correction->display_daily, '0', 4)
+            : null;
+        $definition['display_monthly'] = $correction->display_monthly !== null
+            ? bcadd((string) $correction->display_monthly, '0', 4)
+            : null;
+        $definition['roi_entitlement_corrected'] = true;
+        $definition['source'] = self::SOURCE_ROI_ENTITLEMENT_CORRECTION;
+
+        return $definition;
     }
 
     /**
@@ -168,7 +219,9 @@ class PackageIncomeDefinitionResolver
         $definition['commission_pool'] = bcadd((string) $correction->commission_pool, '0', 4);
         $definition['commission_days'] = (int) $correction->commission_days;
         $definition['level_income_corrected'] = true;
-        $definition['source'] = self::SOURCE_ENTITLEMENT_CORRECTION;
+        if (empty($definition['roi_entitlement_corrected'])) {
+            $definition['source'] = self::SOURCE_ENTITLEMENT_CORRECTION;
+        }
 
         return $definition;
     }
