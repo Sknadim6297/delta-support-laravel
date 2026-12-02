@@ -5,7 +5,7 @@ $vipCommissionDays = 400;
 return [
     'legacy_financial_actions' => filter_var(env('LEGACY_FINANCIAL_ACTIONS', false), FILTER_VALIDATE_BOOLEAN),
     'panel_theme' => 'v2',
-    'sub_admin_nav_visible' => filter_var(env('DELTASUPPORT_SUB_ADMIN_NAV_VISIBLE', false), FILTER_VALIDATE_BOOLEAN),
+    'sub_admin_nav_visible' => filter_var(env('DELTASUPPORT_SUB_ADMIN_NAV_VISIBLE', true), FILTER_VALIDATE_BOOLEAN),
 
     'financial_approved_database' => env('FINANCIAL_APPROVED_DATABASE', ''),
     'admin_bootstrap_database' => 'Delta_support_db',
