@@ -50,9 +50,10 @@ final class PackageExactReturn
                 'roi_daily' => '0.1111',
                 'final_day_amount' => '0.1211',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
-                'commission_pool' => null,
-                'commission_days' => null,
-                'level_commission_eligible' => false,
+                // Future-only seven-package Level Income (Silver 0.1200×400).
+                'commission_pool' => '0.1200',
+                'commission_days' => 400,
+                'level_commission_eligible' => true,
             ],
             [
                 'code' => 'DST-ROI-002',
@@ -66,7 +67,6 @@ final class PackageExactReturn
                 'roi_daily' => '0.2500',
                 'final_day_amount' => '0.2500',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
-                // Approved Level Income policy (unchanged by ROI chart cutover).
                 'commission_pool' => '0.2400',
                 'commission_days' => 400,
                 'level_commission_eligible' => true,
@@ -83,8 +83,8 @@ final class PackageExactReturn
                 'roi_daily' => '1.4286',
                 'final_day_amount' => '1.4086',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
-                // Approved Level Income policy (unchanged by ROI chart cutover).
-                'commission_pool' => '2.4000',
+                // NEW purchases: 1.2000. Historical legacy config keeps 2.4000.
+                'commission_pool' => '1.2000',
                 'commission_days' => 400,
                 'level_commission_eligible' => true,
             ],
@@ -100,9 +100,9 @@ final class PackageExactReturn
                 'roi_daily' => '3.3333',
                 'final_day_amount' => '3.3533',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
-                'commission_pool' => null,
-                'commission_days' => null,
-                'level_commission_eligible' => false,
+                'commission_pool' => '2.4000',
+                'commission_days' => 400,
+                'level_commission_eligible' => true,
             ],
             [
                 'code' => 'DST-TOUR-005',
@@ -116,20 +116,27 @@ final class PackageExactReturn
                 'roi_daily' => '17.5439',
                 'final_day_amount' => '17.5209',
                 'rounding_policy' => self::POLICY_EXACT_CAP_FINAL_DAY,
-                'commission_pool' => null,
-                'commission_days' => null,
-                'level_commission_eligible' => false,
+                'commission_pool' => '12.0000',
+                'commission_days' => 400,
+                'level_commission_eligible' => true,
             ],
         ];
     }
 
     /**
-     * Approved Level Income daily pool + duration by package code.
+     * Approved Level Income daily pool + duration by package code (future plans).
+     * Includes Share codes via SevenPackageLevelIncome. Legacy package_income.packages
+     * still supplies historical Premium 2.4000 for non-plan snapshots.
      *
      * @return array{commission_pool: string, commission_days: int}|null
      */
     public static function approvedLevelCommission(string $packageCode): ?array
     {
+        $fromSeven = SevenPackageLevelIncome::approvedPool($packageCode);
+        if ($fromSeven !== null) {
+            return $fromSeven;
+        }
+
         foreach (self::clientChart() as $row) {
             if ($row['code'] !== $packageCode) {
                 continue;

@@ -21,11 +21,8 @@ final class PackageOfferChart
      */
     public static function forPackage(Package $package): ?array
     {
-        $definition = app(PackageIncomePolicy::class)->definition((string) $package->code);
-        if ($definition === null) {
-            return null;
-        }
-
+        $code = (string) $package->code;
+        $definition = app(PackageIncomePolicy::class)->definition($code);
         $waitDays = null;
         $waitSource = null;
         if ((string) ($package->income_source ?: Package::INCOME_SOURCE_LEGACY) === Package::INCOME_SOURCE_DATABASE) {
@@ -37,15 +34,70 @@ final class PackageOfferChart
                 $waitSource = 'plan';
             }
         }
+        $waitDays ??= (int) config('deltasupport.client_chart_plan.wait_days', 9);
 
-        $chart = self::present($definition, 'current_offer', (string) $package->code, $waitDays, $waitSource);
-        if ($chart['matches_client_chart'] && ($chart['commission_pool'] ?? null) === null) {
-            $approved = PackageExactReturn::approvedLevelCommission((string) $package->code);
+        if ($definition === null) {
+            // Catalog display from seven-package / client chart before database cutover.
+            $seven = SevenPackageLevelIncome::packages()[$code] ?? null;
+            $roiChart = PackageExactReturn::chartRowForCode($code);
+            if ($seven === null && $roiChart === null) {
+                return null;
+            }
+            if ($seven !== null && ! ($seven['has_daily_roi'] ?? true)) {
+                return self::presentCommissionOnly(
+                    $seven['commission_pool'],
+                    (int) $seven['commission_days'],
+                    $seven['total_potential'],
+                    'current_offer',
+                    $code,
+                    $waitDays,
+                    $seven['activation_blocked'] ?? false
+                );
+            }
+            if ($roiChart === null) {
+                return null;
+            }
+            $definition = [
+                'roi_daily' => $roiChart['roi_daily'],
+                'roi_days' => $roiChart['days'],
+                'total_return_cap' => $roiChart['total_return_cap'],
+                'rounding_policy' => $roiChart['rounding_policy'],
+                'final_day_amount' => $roiChart['final_day_amount'],
+                'display_daily' => $roiChart['display_daily'],
+                'display_monthly' => $roiChart['display_monthly'],
+                'commission_pool' => $roiChart['commission_pool'] ?? ($seven['commission_pool'] ?? null),
+                'commission_days' => $roiChart['commission_days'] ?? ($seven['commission_days'] ?? null),
+            ];
+        }
+
+        if (! empty($definition['commission_only'])) {
+            $pool = bcadd((string) $definition['commission_pool'], '0', 4);
+            $days = (int) $definition['commission_days'];
+
+            return self::presentCommissionOnly(
+                $pool,
+                $days,
+                bcmul($pool, (string) $days, 4),
+                'current_offer',
+                $code,
+                $waitDays,
+                false
+            );
+        }
+
+        $chart = self::present($definition, 'current_offer', $code, $waitDays, $waitSource);
+        if (($chart['commission_pool'] ?? null) === null) {
+            $approved = PackageExactReturn::approvedLevelCommission($code);
             if ($approved !== null) {
                 $chart['commission_pool'] = $approved['commission_pool'];
                 $chart['commission_days'] = $approved['commission_days'];
-                $chart['commission_note'] = 'Approved Level Income definition. A new approval snapshots it. Associate Commission is separate and is not used.';
+                $chart['commission_total'] = bcmul($approved['commission_pool'], (string) $approved['commission_days'], 4);
+                $chart['commission_note'] = 'Approved Level Income definition for new purchases. Associate Commission posting is not used.';
+                $chart['level_amounts'] = SevenPackageLevelIncome::levelAmountsForPool($approved['commission_pool'], $code);
             }
+        } elseif (($chart['commission_pool'] ?? null) !== null) {
+            $chart['commission_total'] = bcmul((string) $chart['commission_pool'], (string) ($chart['commission_days'] ?? 400), 4);
+            $chart['level_amounts'] = SevenPackageLevelIncome::levelAmountsForPool((string) $chart['commission_pool'], $code);
         }
 
         return $chart;
@@ -83,14 +135,78 @@ final class PackageOfferChart
         }
 
         $wait = self::waitForPurchase($purchase);
+        if (! empty($definition['commission_only'])) {
+            $pool = bcadd((string) $definition['commission_pool'], '0', 4);
+            $days = (int) $definition['commission_days'];
 
-        return self::present(
+            return self::presentCommissionOnly(
+                $pool,
+                $days,
+                bcmul($pool, (string) $days, 4),
+                'purchased_contract',
+                (string) $purchase->package_code,
+                $wait['days'],
+                false
+            );
+        }
+
+        $chart = self::present(
             $definition,
             'purchased_contract',
             (string) $purchase->package_code,
             $wait['days'],
             $wait['source']
         );
+        if (($chart['commission_pool'] ?? null) !== null) {
+            $chart['commission_total'] = bcmul((string) $chart['commission_pool'], (string) ($chart['commission_days'] ?? 400), 4);
+            $chart['level_amounts'] = SevenPackageLevelIncome::levelAmountsForPool(
+                (string) $chart['commission_pool'],
+                (string) $purchase->package_code
+            );
+        }
+
+        return $chart;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function presentCommissionOnly(
+        string $pool,
+        int $commissionDays,
+        string $totalPotential,
+        string $kind,
+        string $packageCode,
+        ?int $waitDays,
+        bool $activationBlocked,
+    ): array {
+        return [
+            'kind' => $kind === 'purchased_contract' ? 'purchased_contract' : 'commission_only_offer',
+            'heading' => $kind === 'purchased_contract' ? 'Purchased commission terms' : 'Commission offer (no daily ROI)',
+            'note' => $activationBlocked
+                ? 'Chart commission figures are documentary until Share $10 rounding is approved. No daily ROI.'
+                : 'This package has no daily ROI. Level Income uses the daily pool for unlocked uplines after the wait period.',
+            'matches_client_chart' => false,
+            'marketing' => false,
+            'commission_only' => true,
+            'daily_label' => 'Daily ROI',
+            'monthly_label' => 'Monthly ROI',
+            'daily_amount' => 'None',
+            'monthly_amount' => 'None',
+            'days' => 0,
+            'total_amount' => 'None',
+            'accrual_daily' => null,
+            'uses_exact_return' => false,
+            'wait_days' => $waitDays,
+            'wait_source' => 'plan',
+            'commission_pool' => bcadd($pool, '0', 4),
+            'commission_days' => $commissionDays,
+            'commission_total' => bcadd($totalPotential, '0', 4),
+            'commission_note' => 'Level Income pool for new purchases. Associate Commission posting is not used.',
+            'level_amounts' => SevenPackageLevelIncome::levelAmountsForPool($pool, $packageCode),
+            'package_code' => $packageCode,
+            'source' => null,
+        ];
     }
 
     /**

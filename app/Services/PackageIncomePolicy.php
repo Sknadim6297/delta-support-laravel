@@ -44,9 +44,17 @@ class PackageIncomePolicy
 
     public function roiEligible(PackagePurchase $purchase, ?Package $package): bool
     {
-        return $this->approved($purchase)
-            && (bool) $package?->roi_eligible
-            && $this->definitionForPurchase($purchase) !== null;
+        if (! $this->approved($purchase) || ! (bool) $package?->roi_eligible) {
+            return false;
+        }
+        $definition = $this->definitionForPurchase($purchase);
+        if ($definition === null || ! empty($definition['commission_only'])) {
+            return false;
+        }
+        $daily = $definition['roi_daily'] ?? null;
+        $days = $definition['roi_days'] ?? null;
+
+        return $daily !== null && $daily !== '' && $days !== null && (int) $days > 0;
     }
 
     public function levelSourceEligible(PackagePurchase $purchase, ?Package $package): bool
@@ -174,10 +182,28 @@ class PackageIncomePolicy
 
     /**
      * Level amount using purchase-scoped Level Income rates (applicability-aware).
+     * DST-RY-007 uses day-index balanced 4dp allocation (entitlement calendar day,
+     * not payment-success count). Truncated levelAmount is not used for that code.
      */
     public function levelAmountForPurchase(string $pool, int $level, PackagePurchase $purchase, string $businessDate): ?string
     {
         $rate = app(LevelIncomeRuleResolver::class)->rateForLevelForPurchase($purchase, $businessDate, $level);
+
+        if ((string) $purchase->package_code === \App\Support\SevenPackageLevelIncome::SHARE_10_CODE) {
+            $first = $this->firstAccrualDate($purchase);
+            if ($first === null) {
+                return null;
+            }
+            $biz = CarbonImmutable::parse($businessDate, $this->businessTimezone())->startOfDay();
+            $dayIndex = (int) $first->diffInDays($biz, false);
+            $days = (int) (\App\Support\SevenPackageLevelIncome::packages()[\App\Support\SevenPackageLevelIncome::SHARE_10_CODE]['commission_days'] ?? 400);
+            if ($dayIndex < 0 || $dayIndex >= $days) {
+                return null;
+            }
+            $allocated = \App\Support\SevenPackageLevelIncome::share10DailyAllocationForDay($dayIndex);
+
+            return $allocated[$level] ?? null;
+        }
 
         return $this->levelAmount($pool, $level, $rate);
     }

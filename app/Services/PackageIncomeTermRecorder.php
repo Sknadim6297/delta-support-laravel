@@ -60,10 +60,16 @@ class PackageIncomeTermRecorder
                     $payload['income_eligible'] = true;
                 }
                 if (! array_key_exists('monthly_amount', $terms)) {
-                    $payload['monthly_amount'] = $resolved['roi_daily'];
+                    $payload['monthly_amount'] = ($resolved['roi_daily'] ?? null) !== null
+                        ? $resolved['roi_daily']
+                        : null;
                 }
                 if (! array_key_exists('duration_months', $terms)) {
-                    $payload['duration_months'] = $resolved['roi_days'];
+                    $payload['duration_months'] = ($resolved['roi_days'] ?? null) !== null
+                        ? $resolved['roi_days']
+                        : (($resolved['commission_days'] ?? null) !== null
+                            ? (int) $resolved['commission_days']
+                            : null);
                 }
                 if (! array_key_exists('commission_base', $terms) && ($resolved['commission_pool'] ?? null) !== null) {
                     $payload['commission_base'] = $resolved['commission_pool'];

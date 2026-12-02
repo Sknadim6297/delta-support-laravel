@@ -47,7 +47,11 @@
     <x-ui.card title="Effective income definition" subtitle="Read-only resolver output used by the Daily ROI engine adapter">
         @include('partials.package-roi-chart', ['chart' => \App\Support\PackageOfferChart::forPackage($package)])
         @if ($incomeRule)
-            <p>Daily ROI {{ $incomeRule['roi_daily'] }} USDT × {{ $incomeRule['roi_days'] }} days = {{ bcmul($incomeRule['roi_daily'], (string) $incomeRule['roi_days'], 4) }} USDT</p>
+            @if (! empty($incomeRule['commission_only']) || ($incomeRule['roi_daily'] ?? null) === null)
+                <p>Daily ROI: none (commission-only / Tour Only entitlement).</p>
+            @else
+                <p>Daily ROI {{ $incomeRule['roi_daily'] }} USDT × {{ $incomeRule['roi_days'] }} days = {{ bcmul((string) $incomeRule['roi_daily'], (string) $incomeRule['roi_days'], 4) }} USDT</p>
+            @endif
             <p>Source: {{ $incomeRule['source'] ?? 'unknown' }}</p>
             <p>
                 Plan/legacy commission pool (package_income / plan version):
@@ -57,11 +61,16 @@
                     Not configured
                 @endif
             </p>
+            @if ($package->code === 'DST-TOUR-003')
+                <p class="ds-pkg-hint">
+                    Premium new-plan Level Income pool is 1.2000 USDT/day. Historical legacy config for older snapshots remains 2.4000 USDT/day.
+                </p>
+            @endif
             <p class="ds-pkg-hint">
-                Associate commission is separate (associate_v1 by package code). It is not the plan/legacy pool above.
+                Associate commission is separate (associate_v1 by package code). It is not the plan/legacy pool above. Posting stays disabled.
             </p>
         @else
-            <p>ROI Not Configured for accrual resolution.</p>
+            <p>No ROI/commission definition resolved for accrual yet (catalog may still be awaiting authorized plan cutover).</p>
         @endif
         @if ($plan)
             <p>Active plan version: v{{ $plan->version_number }} ({{ $plan->status }}) · accrual_authority={{ $plan->accrual_authority ? 'yes' : 'no' }}</p>

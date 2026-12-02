@@ -407,10 +407,6 @@ class PackageIncomeDefinitionResolver
      */
     private function definitionFromIncomeTerm(PackageIncomeTerm $term): ?array
     {
-        if ($term->monthly_amount === null || $term->duration_months === null || (int) $term->duration_months < 1) {
-            return null;
-        }
-
         $planVersionId = $term->package_plan_version_id ? (int) $term->package_plan_version_id : null;
         $linkedPlan = null;
         if ($planVersionId !== null) {
@@ -438,18 +434,28 @@ class PackageIncomeDefinitionResolver
             $commissionPool = bcadd((string) $linkedPlan->commission_pool, '0', 4);
         }
 
+        $hasRoi = $term->monthly_amount !== null
+            && $term->duration_months !== null
+            && (int) $term->duration_months >= 1;
+        $hasCommission = $commissionPool !== null && $commissionDays !== null && $commissionDays > 0;
+
+        if (! $hasRoi && ! $hasCommission) {
+            return null;
+        }
+
         return [
-            'roi_daily' => bcadd((string) $term->monthly_amount, '0', 4),
-            'roi_days' => (int) $term->duration_months,
+            'roi_daily' => $hasRoi ? bcadd((string) $term->monthly_amount, '0', 4) : null,
+            'roi_days' => $hasRoi ? (int) $term->duration_months : null,
             'commission_pool' => $commissionPool,
             'commission_days' => $commissionDays,
             'total_return_cap' => $term->total_return_cap === null ? null : bcadd((string) $term->total_return_cap, '0', 4),
-            'rounding_policy' => $term->rounding_policy,
+            'rounding_policy' => $hasRoi ? $term->rounding_policy : null,
             'final_day_amount' => $term->final_day_amount === null ? null : bcadd((string) $term->final_day_amount, '0', 4),
             'display_daily' => $term->display_daily === null ? null : bcadd((string) $term->display_daily, '0', 4),
             'display_monthly' => $term->display_monthly === null ? null : bcadd((string) $term->display_monthly, '0', 4),
             'source' => self::SOURCE_SNAPSHOT,
             'package_plan_version_id' => $planVersionId,
+            'commission_only' => ! $hasRoi && $hasCommission,
         ];
     }
 

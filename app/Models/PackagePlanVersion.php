@@ -124,20 +124,42 @@ class PackagePlanVersion extends Model
      */
     public function asIncomeDefinition(): ?array
     {
-        if (! $this->has_daily_roi || $this->roi_daily === null || $this->roi_days === null || $this->roi_days < 1) {
+        $hasRoi = $this->has_daily_roi
+            && $this->roi_daily !== null
+            && $this->roi_days !== null
+            && (int) $this->roi_days >= 1;
+        $hasCommission = $this->level_commission_eligible
+            && $this->commission_pool !== null
+            && $this->commission_days !== null
+            && (int) $this->commission_days > 0;
+
+        if (! $hasRoi && ! $hasCommission) {
             return null;
         }
 
         return [
-            'roi_daily' => bcadd((string) $this->roi_daily, '0', 4),
-            'roi_days' => (int) $this->roi_days,
-            'commission_pool' => $this->commission_pool === null ? null : bcadd((string) $this->commission_pool, '0', 4),
-            'commission_days' => $this->commission_days === null ? null : (int) $this->commission_days,
-            'total_return_cap' => $this->total_return_cap === null ? null : bcadd((string) $this->total_return_cap, '0', 4),
-            'rounding_policy' => $this->rounding_policy,
-            'final_day_amount' => $this->final_day_amount === null ? null : bcadd((string) $this->final_day_amount, '0', 4),
-            'display_daily' => $this->display_daily === null ? null : bcadd((string) $this->display_daily, '0', 4),
-            'display_monthly' => $this->display_monthly === null ? null : bcadd((string) $this->display_monthly, '0', 4),
+            'roi_daily' => $hasRoi ? bcadd((string) $this->roi_daily, '0', 4) : null,
+            'roi_days' => $hasRoi ? (int) $this->roi_days : null,
+            'commission_pool' => $hasCommission ? bcadd((string) $this->commission_pool, '0', 4) : (
+                $this->commission_pool === null ? null : bcadd((string) $this->commission_pool, '0', 4)
+            ),
+            'commission_days' => $hasCommission ? (int) $this->commission_days : (
+                $this->commission_days === null ? null : (int) $this->commission_days
+            ),
+            'total_return_cap' => $hasRoi && $this->total_return_cap !== null
+                ? bcadd((string) $this->total_return_cap, '0', 4)
+                : null,
+            'rounding_policy' => $hasRoi ? $this->rounding_policy : null,
+            'final_day_amount' => $hasRoi && $this->final_day_amount !== null
+                ? bcadd((string) $this->final_day_amount, '0', 4)
+                : null,
+            'display_daily' => $hasRoi && $this->display_daily !== null
+                ? bcadd((string) $this->display_daily, '0', 4)
+                : null,
+            'display_monthly' => $hasRoi && $this->display_monthly !== null
+                ? bcadd((string) $this->display_monthly, '0', 4)
+                : null,
+            'commission_only' => ! $hasRoi && $hasCommission,
         ];
     }
 }

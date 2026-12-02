@@ -3,6 +3,45 @@
         <h3 class="ds-roi-chart-heading">{{ $chart['heading'] }}</h3>
         @if (($chart['kind'] ?? '') === 'missing_entitlement')
             <p class="ds-roi-chart-note">{{ $chart['note'] }}</p>
+        @elseif (! empty($chart['commission_only']))
+            <dl class="ds-roi-chart">
+                <div>
+                    <dt>Daily ROI</dt>
+                    <dd>None</dd>
+                </div>
+                <div>
+                    <dt>Monthly ROI</dt>
+                    <dd>None</dd>
+                </div>
+                <div>
+                    <dt>Daily commission pool</dt>
+                    <dd>USDT {{ $chart['commission_pool'] }}</dd>
+                </div>
+                <div>
+                    <dt>Commission duration</dt>
+                    <dd>{{ $chart['commission_days'] }} days</dd>
+                </div>
+                <div>
+                    <dt>Total potential commission</dt>
+                    <dd>USDT {{ $chart['commission_total'] ?? '' }}</dd>
+                </div>
+            </dl>
+            @if (($chart['wait_days'] ?? null) !== null)
+                <p class="ds-roi-chart-note">Commission starts {{ $chart['wait_days'] }} days after approval (same wait as chart ROI packages).</p>
+            @endif
+            @if (! empty($chart['level_amounts']) && is_array($chart['level_amounts']))
+                <details class="ds-roi-chart-note">
+                    <summary>Level-wise daily commission (USDT)</summary>
+                    <ul>
+                        @foreach ($chart['level_amounts'] as $level => $amount)
+                            <li>Level {{ $level }}: {{ $amount }}</li>
+                        @endforeach
+                    </ul>
+                </details>
+            @endif
+            @if (! empty($chart['note']))
+                <p class="ds-roi-chart-note">{{ $chart['note'] }}</p>
+            @endif
         @else
             <dl class="ds-roi-chart">
                 <div>
@@ -33,7 +72,23 @@
                 @endif
             @endif
             @if (($chart['commission_pool'] ?? null) !== null && ($chart['commission_days'] ?? null) !== null)
-                <p class="ds-roi-chart-note">Level Income pool USDT {{ $chart['commission_pool'] }} for {{ $chart['commission_days'] }} days.@if (! empty($chart['commission_note'])) {{ $chart['commission_note'] }}@endif</p>
+                <p class="ds-roi-chart-note">
+                    Level Income pool USDT {{ $chart['commission_pool'] }} for {{ $chart['commission_days'] }} days
+                    @if (! empty($chart['commission_total']))
+                        (total potential USDT {{ $chart['commission_total'] }})
+                    @endif
+                    .@if (! empty($chart['commission_note'])) {{ $chart['commission_note'] }}@endif
+                </p>
+                @if (! empty($chart['level_amounts']) && is_array($chart['level_amounts']))
+                    <details class="ds-roi-chart-note">
+                        <summary>Level-wise daily commission (USDT)</summary>
+                        <ul>
+                            @foreach ($chart['level_amounts'] as $level => $amount)
+                                <li>Level {{ $level }}: {{ $amount }}</li>
+                            @endforeach
+                        </ul>
+                    </details>
+                @endif
             @endif
             @if (! empty($chart['note']))
                 <p class="ds-roi-chart-note">{{ $chart['note'] }}</p>

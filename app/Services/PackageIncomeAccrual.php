@@ -124,6 +124,27 @@ class PackageIncomeAccrual
     }
 
     /**
+     * Isolated verifier helper: process one member's approved purchases for a business date.
+     * Still uses PackageIncomeAccrual posting paths. Does not change production gates.
+     *
+     * @return array{dry_run: bool, roi_records: int, commission_records: int, skipped: list<string>, roi_amount: string, commission_amount: string, roi: list<array<string,string>>, commissions: list<array<string,string>>}
+     */
+    public function runIsolatedForMember(string $businessDate, string $memberId, bool $dryRun = false): array
+    {
+        $date = $this->date($businessDate);
+
+        return $this->executeControlledPlan(
+            $date,
+            $dryRun,
+            function ($query) use ($memberId): void {
+                $query->where('member_id', $memberId);
+            },
+            'Package ROI accrual',
+            'Package level commission accrual'
+        );
+    }
+
+    /**
      * Controlled historical recovery for an explicit Standard-package allowlist.
      * Does not process Tour / activation-gated packages. Does not accept future dates.
      * Daily today/yesterday restrictions remain unchanged on runControlled().
@@ -741,7 +762,7 @@ class PackageIncomeAccrual
                 } else {
                     $rate = $this->levelRules->rateForLevelForPurchase($purchase, $businessDate, (int) $level)
                         ?? CommissionPlan::RATE_BY_LEVEL[$level];
-                    $amount = $this->policy->levelAmount($pool, $level, $rate);
+                    $amount = $this->policy->levelAmountForPurchase($pool, (int) $level, $purchase, $businessDate);
                     if ($amount !== null && bccomp($amount, '0', 4) === 1) {
                         $commissions[] = [
                             'purchase_id' => (string) $purchase->id,

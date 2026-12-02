@@ -426,6 +426,16 @@ class ReferralLevelEligibility
                             });
                     });
                 }
+                // Tour Only packages (e.g. Delta Share) that are Level Income eligible.
+                $purchase->orWhere(function ($tour): void {
+                    $tour->where('package_purchases.package_type', Package::TYPE_TOUR)
+                        ->whereExists(function ($package): void {
+                            $package->selectRaw('1')
+                                ->from('packages')
+                                ->whereColumn('packages.id', 'package_purchases.package_id')
+                                ->where('packages.level_commission_eligible', true);
+                        });
+                });
             });
     }
 
@@ -457,6 +467,15 @@ class ReferralLevelEligibility
                             });
                     });
                 }
+                $purchase->orWhere(function ($tour): void {
+                    $tour->where('package_purchases.package_type', Package::TYPE_TOUR)
+                        ->whereExists(function ($package): void {
+                            $package->selectRaw('1')
+                                ->from('packages')
+                                ->whereColumn('packages.id', 'package_purchases.package_id')
+                                ->where('packages.level_commission_eligible', true);
+                        });
+                });
             });
     }
 

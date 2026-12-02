@@ -45,8 +45,14 @@
                     <td class="ds-money">{{ \App\Support\MoneyDisplay::format($package->price_usd, $package->denomination) }}</td>
                     <td><x-ui.badge :tone="$package->roi_eligible ? 'success' : 'muted'">{{ $package->roi_eligible ? 'Eligible' : 'Not eligible' }}</x-ui.badge></td>
                     <td><x-ui.badge :tone="$package->level_commission_eligible ? 'success' : 'muted'">{{ $package->level_commission_eligible ? 'Eligible' : 'Not eligible' }}</x-ui.badge></td>
+                    @php
+                        $approvedLi = \App\Support\PackageExactReturn::approvedLevelCommission($package->code);
+                        $legacyPremiumNote = $package->code === 'DST-TOUR-003'
+                            ? 'New LI 1.2000; legacy history 2.4000'
+                            : null;
+                    @endphp
                     <td class="ds-money">
-                        @if ($rule)
+                        @if ($rule && ($rule['roi_daily'] ?? null) !== null)
                             {{ $rule['roi_daily'] }} USDT accrual
                             @if (!empty($rule['display_daily']))
                                 <div>Display {{ \App\Support\PackageOfferChart::chartMoney((string) $rule['display_daily']) }} USDT</div>
@@ -54,12 +60,14 @@
                             @if (!empty($rule['display_monthly']))
                                 <div>Monthly {{ \App\Support\PackageOfferChart::chartMoney((string) $rule['display_monthly']) }} USDT</div>
                             @endif
+                        @elseif (! $package->roi_eligible)
+                            None (Tour Only)
                         @else
                             Not configured
                         @endif
                     </td>
                     <td>
-                        @if ($rule)
+                        @if ($rule && ($rule['roi_days'] ?? null) !== null)
                             {{ $rule['roi_days'] }} days
                             @if (!empty($rule['total_return_cap']))
                                 <div>Cap {{ $rule['total_return_cap'] }} USDT</div>
@@ -67,12 +75,33 @@
                             @if (!empty($rule['rounding_policy']))
                                 <div>{{ $rule['rounding_policy'] }}</div>
                             @endif
+                        @elseif (! $package->roi_eligible)
+                            —
                         @else
                             Not configured
                         @endif
                     </td>
-                    <td class="ds-money">{{ $rule && $rule['commission_pool'] !== null ? $rule['commission_pool'].' USDT' : 'Legacy commission Not configured' }}</td>
-                    <td>{{ $rule && $rule['commission_days'] ? $rule['commission_days'] : 'Legacy commission Not configured' }}</td>
+                    <td class="ds-money">
+                        @if ($rule && ($rule['commission_pool'] ?? null) !== null)
+                            {{ $rule['commission_pool'] }} USDT
+                        @elseif ($approvedLi)
+                            {{ $approvedLi['commission_pool'] }} USDT (approved chart)
+                        @else
+                            Legacy commission Not configured
+                        @endif
+                        @if ($legacyPremiumNote)
+                            <div>{{ $legacyPremiumNote }}</div>
+                        @endif
+                    </td>
+                    <td>
+                        @if ($rule && ($rule['commission_days'] ?? null))
+                            {{ $rule['commission_days'] }}
+                        @elseif ($approvedLi)
+                            {{ $approvedLi['commission_days'] }}
+                        @else
+                            Legacy commission Not configured
+                        @endif
+                    </td>
                     <td class="ds-money">
                         @if ($tier)
                             {{ $tier['daily_total'] }} USDT
