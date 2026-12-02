@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\User;
+use App\Support\PackagePurchaseIdentity;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -148,6 +149,17 @@ class PackagePurchase extends Model
         'submitted_at' => 'datetime',
         'reviewed_at' => 'datetime',
     ];
+
+    protected static function booted(): void
+    {
+        static::saving(function (PackagePurchase $purchase): void {
+            if ($purchase->package_id === null || ! filled($purchase->package_code)) {
+                return;
+            }
+            // Refuse future package_id/package_code drift. Audited remediations update via query builder.
+            PackagePurchaseIdentity::assertPurchase($purchase);
+        });
+    }
 
     public function package(): BelongsTo
     {

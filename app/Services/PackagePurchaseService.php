@@ -15,6 +15,7 @@ use App\Models\WalletLedgerEntry;
 use App\Models\User;
 use App\Services\PackagePurchaseFunds;
 use App\Services\WalletLedgerPoster;
+use App\Support\PackagePurchaseIdentity;
 use App\Support\WalletLedgerDirection;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -109,6 +110,7 @@ class PackagePurchaseService
             $fundingWallet = $funds->fundingWalletLabel($allocation);
 
             $reservationReference = $this->uniqueReservationCode();
+            PackagePurchaseIdentity::assertMatches((int) $lockedPackage->id, (string) $lockedPackage->code);
             $purchase = PackagePurchase::query()->create([
                 'reference' => $this->uniqueCode('PUR'),
                 'idempotency_key' => $key,
@@ -389,6 +391,7 @@ class PackagePurchaseService
             }
 
             try {
+                PackagePurchaseIdentity::assertMatches((int) $lockedPackage->id, (string) $lockedPackage->code);
                 $purchase = PackagePurchase::query()->create([
                     'reference' => $this->uniqueCode('PUR'),
                     'idempotency_key' => $idempotencyKey,

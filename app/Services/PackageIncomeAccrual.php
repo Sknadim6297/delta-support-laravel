@@ -578,6 +578,31 @@ class PackageIncomeAccrual
      */
     private function planPurchase(PackagePurchase $purchase, ?Package $package, CarbonImmutable $date, bool $ratesReady, array &$roi, array &$commissions, array &$skipped, array &$recipients): void
     {
+        // Defense in depth for known package_id/package_code drift only.
+        // Remap eligibility to the unique package_code catalog row. Do not invent behavior for blank codes.
+        if ($package !== null
+            && filled($purchase->package_code)
+            && (string) $package->code !== (string) $purchase->package_code) {
+            $matches = Package::query()->where('code', (string) $purchase->package_code)->get();
+            if ($matches->count() !== 1) {
+                $skipped[] = sprintf(
+                    'Purchase %s package_id/code mismatch (%s vs %s); package_code catalog is missing or ambiguous. Skipped.',
+                    (string) $purchase->id,
+                    (string) $package->code,
+                    (string) $purchase->package_code
+                );
+
+                return;
+            }
+            $skipped[] = sprintf(
+                'Purchase %s package_id/code mismatch (%s vs %s); using package_code catalog for income eligibility.',
+                (string) $purchase->id,
+                (string) $package->code,
+                (string) $purchase->package_code
+            );
+            $package = $matches->first();
+        }
+
         $definition = $this->policy->definitionForPurchase($purchase);
         $originalFirst = $this->activation->originalFirstAccrualDate($purchase, $this->policy);
         if ($definition === null || $originalFirst === null) {

@@ -15,6 +15,7 @@ use App\Services\LevelIncomeRuleResolver;
 use App\Services\MemberPaymentControlService;
 use App\Services\PackageIncomeAccrual;
 use App\Services\ReferralLevelEligibility;
+use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -270,6 +271,18 @@ class LevelIncomeApplicabilityTest extends TestCase
     }
 
     public function test_payment_controls_and_emergency_stop_remain_authoritative(): void
+    {
+        // Freeze calendar so effective_from=2026-12-01 stays valid regardless of wall-clock date.
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-30 10:00:00', 'Asia/Kolkata'));
+
+        try {
+            $this->assertPaymentControlsAndEmergencyStopRemainAuthoritative();
+        } finally {
+            CarbonImmutable::setTestNow();
+        }
+    }
+
+    private function assertPaymentControlsAndEmergencyStopRemainAuthoritative(): void
     {
         config([
             'deltasupport.package_income.enabled' => true,

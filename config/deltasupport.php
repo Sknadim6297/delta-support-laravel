@@ -139,6 +139,23 @@ return [
     ],
 
     /*
+    | Targeted repair for historical Premium purchases whose package_id points at VIP.
+    | Preview is always read-only. Correction stays off until written approval.
+    | Does not enable VIP Level Income, Associate Commission, or wallet credits.
+    | Missed Premium Level Income recovery posting stays off until its own written approval.
+    */
+    'premium_package_id_mismatch' => [
+        'correction_authorized' => filter_var(
+            env('DELTASUPPORT_PREMIUM_PACKAGE_ID_CORRECTION_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        'recovery_posting_authorized' => filter_var(
+            env('DELTASUPPORT_PREMIUM_MISSED_LEVEL_INCOME_POSTING_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+    ],
+
+    /*
     | Explicit opt-in for wallet-funded package purchase debits.
     | Default false and independent of transfer/withdrawal settings.
     */
