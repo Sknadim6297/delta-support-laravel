@@ -16,13 +16,13 @@ use Throwable;
 /**
  * Explicit future-only activation workflow for the five client-chart ROI plans.
  * Inactive by default. Never credits wallets. Never remediates historical null entitlements.
- * Never enables Delta Share (DST-RY-006) ROI.
+ * Never enables Delta Share (DST-RY-006 / DST-RY-007) ROI.
  */
 class ClientChartPlanActivation
 {
     public const CONFIRM = 'activate-client-chart-exact-return-plans';
 
-    public const EXCLUDED_CODES = ['DST-RY-006'];
+    public const EXCLUDED_CODES = ['DST-RY-006', 'DST-RY-007'];
 
     public function __construct(
         private readonly PackagePlanAdministration $plans,

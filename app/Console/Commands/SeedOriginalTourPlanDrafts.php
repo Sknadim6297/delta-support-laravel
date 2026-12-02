@@ -59,6 +59,16 @@ class SeedOriginalTourPlanDrafts extends Command
             'food_coupon_amount' => '1000.0000',
             'food_coupon_currency' => 'INR',
         ];
+        $plansByCode['DST-RY-007'] = [
+            'has_daily_roi' => false,
+            'level_commission_eligible' => false,
+            'label' => 'original_tour_plan_v1_draft_share_10',
+            'change_note' => 'DELTA SHARE $10 — no daily ROI. Associate Commission posting disabled.',
+            'accrual_authority' => false,
+            'validity_duration' => 3,
+            'validity_unit' => 'years',
+            'validity_unlimited' => false,
+        ];
 
         $count = $plans->seedInactivePlanDrafts($plansByCode, $admin);
         $this->info("Seeded {$count} draft plan version(s). Accrual authority remains off. Associate posting unchanged.");

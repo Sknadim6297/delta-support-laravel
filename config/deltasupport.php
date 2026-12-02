@@ -414,6 +414,43 @@ return [
                     'Keep roi_eligible=false and level_commission_eligible=false.',
                 ],
             ],
+            /*
+            | Catalog identity DST-RY-007 (Delta Share $10). Tour Only — no daily/monthly ROI.
+            | Chart associate total 10 USDT / 400 days is documentary only until rates, rounding,
+            | and total-commission discrepancy are approved. Posting stays disabled.
+            */
+            'DELTA_SHARE_10' => [
+                'proposed_package_code' => 'DST-RY-007',
+                'existing_usdt_price' => '10.0000',
+                'original_inr_price' => '1050',
+                'original_inr_return' => '3000',
+                'original_inr_daily' => null,
+                'proposed_usdt_daily' => null,
+                'roi_days' => null,
+                'chart_max_days' => 1110,
+                'has_daily_roi' => false,
+                'has_monthly_roi' => false,
+                'chart_total_return_usdt' => '30.0000',
+                'chart_associate_commission_total_usdt' => '10.0000',
+                'chart_associate_commission_days' => 400,
+                'validity_duration' => 3,
+                'validity_unit' => 'years',
+                'tour' => [
+                    'eligible_after_days' => null,
+                    'nights' => null,
+                    'days' => null,
+                    'adults' => null,
+                    'children' => null,
+                    'food_coupon_inr' => null,
+                ],
+                'chart_notes' => [
+                    'Client chart: price 10 USDT / ₹1,050; total return 30 USDT / ₹3,000; duration 3 years; days less than 1,111.',
+                    'No daily ROI and no monthly ROI.',
+                    'Chart-stated associate commission total 10 USDT over 400 days is not activated — rates, rounding, and discrepancy unresolved.',
+                    'Do not post maturity/return settlement until USDT return handling is approved. Existing Share $50 maturity path remains unapproved.',
+                    'Keep roi_eligible=false, level_commission_eligible=false, and Associate Commission posting disabled.',
+                ],
+            ],
         ],
     ],
 

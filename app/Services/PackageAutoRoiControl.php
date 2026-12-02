@@ -217,6 +217,7 @@ class PackageAutoRoiControl
             'DST-TOUR-004',
             'DST-TOUR-005',
             'DST-RY-006',
+            'DST-RY-007',
         ];
 
         DB::table('packages')->update(['auto_roi_enabled' => false]);

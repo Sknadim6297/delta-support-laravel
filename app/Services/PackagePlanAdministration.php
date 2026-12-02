@@ -313,9 +313,9 @@ class PackagePlanAdministration
                         'authorize_accrual' => 'Tour-only packages cannot authorize ROI accrual plans.',
                     ]);
                 }
-                if (strtoupper((string) $locked->code) === 'DST-RY-006') {
+                if (in_array(strtoupper((string) $locked->code), ['DST-RY-006', 'DST-RY-007'], true)) {
                     throw ValidationException::withMessages([
-                        'authorize_accrual' => 'Delta Share (DST-RY-006) is Tour Only and cannot authorize ROI accrual plans.',
+                        'authorize_accrual' => 'Delta Share packages are Tour Only and cannot authorize ROI accrual plans.',
                     ]);
                 }
 
