@@ -23,8 +23,8 @@ class PreviewPremiumMissedLevelIncomeRecovery extends Command
         $preview = $remediation->previewMissedLevelIncome($asOf);
         $this->line(json_encode($preview, JSON_PRETTY_PRINT));
         if (! $this->option('json')) {
-            $this->warn('Preview only. Posting is intentionally unauthorized in this remediation.');
-            $this->warn('Run package_id correction first (or rely on accrual package_code safety) before any future posting approval.');
+            $this->warn('Preview only. Eligibility is historical as-of each business date (not current unlock).');
+            $this->warn('Posting requires recovery_posting_authorized=true and --confirm='.PremiumPackageIdMismatchRemediation::POSTING_CONFIRM);
         }
 
         return self::SUCCESS;

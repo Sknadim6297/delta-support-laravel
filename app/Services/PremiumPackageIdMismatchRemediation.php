@@ -12,6 +12,7 @@ use App\Models\PackagePurchasePackageIdCorrection;
 use App\Models\PackageRoiAccrual;
 use App\Models\User;
 use App\Models\WalletLedgerEntry;
+use App\Support\WalletLedgerDirection;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -23,19 +24,25 @@ use Throwable;
 /**
  * Targeted remediation for historical Premium purchases whose package_id points at VIP.
  * Corrects package_id only. Preserves package_code, purchase type, ROI/LI terms, accruals, wallets.
- * Missed Level Income posting is preview-only until a separate written approval.
+ * Missed Level Income recovery uses historical as-of unlock/recipient eligibility and is separately gated.
  */
 class PremiumPackageIdMismatchRemediation
 {
     public const CORRECT_CONFIRM = 'correct-premium-package-id-mismatches';
 
+    public const POSTING_CONFIRM = 'post-premium-missed-level-income';
+
     public const AUDIT_CORRECT = 'premium_package_id_mismatches_corrected';
+
+    public const AUDIT_POSTING = 'premium_missed_level_income_posted';
 
     public const PACKAGE_CODE = 'DST-TOUR-003';
 
     public const WRONG_PACKAGE_CODE = 'DST-TOUR-004';
 
     public const LOCK = 'premium-package-id-mismatch-remediation';
+
+    public const LOCK_POSTING = 'premium-missed-level-income-recovery';
 
     /**
      * Production-confirmed allowlist. Member + code guards are required.
@@ -55,6 +62,9 @@ class PremiumPackageIdMismatchRemediation
         private readonly LevelIncomeRuleResolver $levelRules,
         private readonly MemberPaymentControlService $paymentControls,
         private readonly SpendableWallet $spendable,
+        private readonly FinancialBusinessDateLock $businessDateLock,
+        private readonly FinancialControls $controls,
+        private readonly CommissionPlan $commissionPlan,
     ) {
     }
 
@@ -279,25 +289,44 @@ class PremiumPackageIdMismatchRemediation
         $rows = [];
         $total = '0.0000';
         $firstAffected = null;
+        $failClosed = [];
 
         foreach (self::TARGET_MEMBERS as $purchaseId => $memberId) {
             $purchase = PackagePurchase::query()->find($purchaseId);
             if ($purchase === null || (string) $purchase->member_id !== $memberId) {
                 $rows[] = [
                     'purchase_id' => $purchaseId,
-                    'error' => 'Purchase missing or member mismatch.',
+                    'fail_closed' => true,
+                    'reason' => 'Purchase missing or member mismatch.',
+                    'missed_days' => [],
+                    'expected_commission_total_if_posted' => '0.0000',
                 ];
+                $failClosed[] = $purchaseId;
                 continue;
             }
 
             $detail = $this->missedLevelIncomeForPurchase($purchase, $premium, $vip, $today);
             $rows[] = $detail;
-            $total = bcadd($total, (string) ($detail['expected_commission_total_if_posted'] ?? '0'), 4);
-            $candidate = $detail['first_affected_business_date'] ?? null;
-            if (is_string($candidate) && $candidate !== '') {
-                $firstAffected = $firstAffected === null || $candidate < $firstAffected
-                    ? $candidate
-                    : $firstAffected;
+            if (($detail['fail_closed'] ?? false) === true) {
+                $failClosed[] = $purchaseId;
+            } else {
+                $total = bcadd($total, (string) ($detail['expected_commission_total_if_posted'] ?? '0'), 4);
+                $candidate = $detail['first_affected_business_date'] ?? null;
+                if (is_string($candidate) && $candidate !== '') {
+                    $firstAffected = $firstAffected === null || $candidate < $firstAffected
+                        ? $candidate
+                        : $firstAffected;
+                }
+            }
+        }
+
+        $creditCount = 0;
+        foreach ($rows as $row) {
+            if (($row['fail_closed'] ?? false) === true) {
+                continue;
+            }
+            foreach ($row['missed_days'] ?? [] as $day) {
+                $creditCount += count($day['beneficiaries'] ?? []);
             }
         }
 
@@ -306,17 +335,220 @@ class PremiumPackageIdMismatchRemediation
             'credits_wallets' => false,
             'as_of' => $today->toDateString(),
             'first_affected_business_date' => $firstAffected,
-            'expected_commission_total_if_posted' => $total,
+            'expected_commission_total_if_posted' => $failClosed === [] ? $total : '0.0000',
+            'expected_credit_lines_if_posted' => $failClosed === [] ? $creditCount : 0,
+            'fail_closed_purchase_ids' => $failClosed,
             'pool' => '2.4000',
             'commission_days' => 400,
             'roi_terms_preserved' => ['roi_daily' => '2.5000', 'roi_days' => 1000],
+            'eligibility_basis' => 'historical_as_of_business_date_legacy_unlock',
+            'sponsor_chain_basis' => 'current_sponsor_id',
+            'eligibility_note' => 'Unlock uses as-of directs under legacy ladder only. Recipient qualification and payment controls are as-of each business date. Current unlock/grandfather is never applied. No sponsor-history table exists — broken/circular chains fail closed.',
             'vip_level_income_enabled' => false,
             'correction_authorized' => $this->correctionAuthorized(),
             'recovery_posting_authorized' => $this->recoveryPostingAuthorized(),
-            // Hard false until a separate posting implementation is approved and gated.
-            'posting_authorized' => false,
+            'posting_authorized' => $this->recoveryPostingAuthorized(),
+            'posting_confirm' => self::POSTING_CONFIRM,
             'purchases' => $rows,
             'note' => 'READ-ONLY recovery preview. Duplicate-safe against existing package_level_accruals idempotency keys. Does not credit wallets.',
+        ];
+    }
+
+    /**
+     * Separately gated missed Premium Level Income posting into the Unified (working) Wallet.
+     * Uses the same historical as-of eligibility as preview. Idempotent on accrual keys.
+     *
+     * @return array{posted_lines: int, skipped_existing: int, purchase_ids: list<int>, total_credited: string, as_of: string}
+     */
+    public function postMissedLevelIncome(User $admin, string $confirmToken, ?string $asOf = null): array
+    {
+        if ($confirmToken !== self::POSTING_CONFIRM) {
+            throw new RuntimeException('Confirm token mismatch. No missed Premium Level Income was posted.');
+        }
+        if (! $this->recoveryPostingAuthorized()) {
+            throw new RuntimeException(
+                'Premium missed Level Income posting is not authorized. No wallet was credited.'
+            );
+        }
+        if ($this->controls->emergencyStopped()) {
+            throw new RuntimeException('Financial emergency stop is active. No wallet was credited.');
+        }
+        if ($this->commissionPlan->integrityErrors() !== []) {
+            throw new RuntimeException(
+                'Level Income rate chart failed integrity checks. No wallet was credited.'
+            );
+        }
+
+        $lock = Cache::lock(self::LOCK_POSTING, 600);
+        if (! $lock->get()) {
+            throw new RuntimeException('Premium missed Level Income recovery lock is held. No wallet was credited.');
+        }
+
+        $timezone = (string) config('deltasupport.package_income.timezone', 'Asia/Kolkata');
+        $today = $asOf !== null
+            ? CarbonImmutable::parse($asOf, $timezone)->startOfDay()
+            : CarbonImmutable::now($timezone)->startOfDay();
+
+        $walletBefore = $this->spendableFingerprint();
+        $ledgerBefore = WalletLedgerEntry::query()->count();
+        $postedLines = 0;
+        $skippedExisting = 0;
+        $purchaseIds = [];
+        $totalCredited = '0.0000';
+        $sharedLocks = [];
+
+        try {
+            DB::transaction(function () use (
+                $admin,
+                $today,
+                $walletBefore,
+                $ledgerBefore,
+                &$postedLines,
+                &$skippedExisting,
+                &$purchaseIds,
+                &$totalCredited,
+                &$sharedLocks
+            ): void {
+                $premium = $this->packageByCode(self::PACKAGE_CODE);
+                $vip = $this->packageByCode(self::WRONG_PACKAGE_CODE);
+                if ($premium === null || ! (bool) $premium->level_commission_eligible) {
+                    throw new RuntimeException(
+                        'Premium catalog is missing or Level Income ineligible. No wallet was credited.'
+                    );
+                }
+
+                $details = [];
+                $dates = [];
+                foreach (self::TARGET_MEMBERS as $purchaseId => $memberId) {
+                    $purchase = PackagePurchase::query()->whereKey($purchaseId)->lockForUpdate()->first();
+                    if ($purchase === null || (string) $purchase->member_id !== $memberId) {
+                        throw new RuntimeException(
+                            'Purchase '.$purchaseId.' missing or member mismatch during Premium LI recovery. No change was kept.'
+                        );
+                    }
+                    if ($purchase->status !== PackagePurchase::APPROVED
+                        || (string) $purchase->package_code !== self::PACKAGE_CODE) {
+                        throw new RuntimeException(
+                            'Purchase '.$purchaseId.' is not an approved Premium source. No change was kept.'
+                        );
+                    }
+
+                    $detail = $this->missedLevelIncomeForPurchase($purchase, $premium, $vip, $today);
+                    if (($detail['fail_closed'] ?? false) === true) {
+                        throw new RuntimeException(
+                            'Historical eligibility cannot be established for purchase '.$purchaseId
+                            .': '.((string) ($detail['reason'] ?? 'fail_closed')).' No change was kept.'
+                        );
+                    }
+                    $details[$purchaseId] = ['purchase' => $purchase, 'detail' => $detail];
+                    foreach ($detail['missed_dates'] ?? [] as $date) {
+                        $dates[] = (string) $date;
+                    }
+                }
+
+                $sharedLocks = $this->acquireSharedFinancialLocks($dates);
+                $this->businessDateLock->refreshOwned($sharedLocks);
+
+                foreach ($details as $purchaseId => $bundle) {
+                    /** @var PackagePurchase $purchase */
+                    $purchase = $bundle['purchase'];
+                    $detail = $bundle['detail'];
+                    if ((int) ($detail['missed_day_count'] ?? 0) === 0) {
+                        continue;
+                    }
+
+                    $purchaseIds[] = $purchaseId;
+                    $fromName = (string) (Member::query()->where('member_id', $purchase->member_id)->value('member_name')
+                        ?? $purchase->member_id);
+
+                    foreach ($detail['missed_days'] as $day) {
+                        $this->businessDateLock->refreshOwned($sharedLocks);
+                        foreach ($day['beneficiaries'] as $line) {
+                            $key = $purchase->id.'|'.$line['member_id'].'|'.$day['business_date'];
+                            if (PackageLevelAccrual::query()->where('idempotency_key', $key)->lockForUpdate()->exists()) {
+                                $skippedExisting++;
+                                continue;
+                            }
+
+                            $row = [
+                                'reference' => 'PLVL-PREM-'.$purchase->id.'-'.$line['member_id'].'-'.str_replace('-', '', $day['business_date']),
+                                'purchase_id' => (string) $purchase->id,
+                                'member_id' => (string) $line['member_id'],
+                                'from_member_id' => (string) $purchase->member_id,
+                                'from_member_name' => $fromName,
+                                'level' => (string) $line['level'],
+                                'package_code' => self::PACKAGE_CODE,
+                                'package_name' => (string) $purchase->package_name,
+                                'business_date' => (string) $day['business_date'],
+                                'pool' => (string) $detail['pool'],
+                                'rate' => (string) $line['rate'],
+                                'amount' => (string) $line['amount'],
+                            ];
+
+                            if (! $this->creditRecoveryLine($row)) {
+                                $skippedExisting++;
+                                continue;
+                            }
+                            $postedLines++;
+                            $totalCredited = bcadd($totalCredited, (string) $line['amount'], 4);
+                        }
+                    }
+                }
+
+                $walletAfter = $this->spendableFingerprint();
+                $expectedWallet = bcadd($walletBefore, $totalCredited, 4);
+                if (bccomp($walletAfter, $expectedWallet, 4) !== 0) {
+                    throw new RuntimeException(
+                        'Wallet fingerprint drift after Premium LI recovery. No change was kept.'
+                    );
+                }
+                if (WalletLedgerEntry::query()->count() !== $ledgerBefore + $postedLines) {
+                    throw new RuntimeException(
+                        'Ledger row count drift after Premium LI recovery. No change was kept.'
+                    );
+                }
+
+                if ($postedLines > 0) {
+                    AdminActivityLog::query()->create([
+                        'user_id' => $admin->id,
+                        'action' => self::AUDIT_POSTING,
+                        'subject' => 'premium_missed_level_income_v1',
+                        'format' => null,
+                        'scope' => 'admin',
+                        'filters' => [
+                            'as_of' => $today->toDateString(),
+                            'purchase_ids' => $purchaseIds,
+                            'posted_lines' => $postedLines,
+                            'skipped_existing' => $skippedExisting,
+                            'total_credited' => $totalCredited,
+                            'eligibility_basis' => 'historical_as_of_business_date_legacy_unlock',
+                            'sponsor_chain_basis' => 'current_sponsor_id',
+                            'wallet' => 'working',
+                            'vip_level_income_enabled' => false,
+                            'associate_commission' => 'untouched',
+                            'shared_scheduler_locks' => true,
+                        ],
+                        'row_count' => $postedLines,
+                    ]);
+                }
+            });
+        } catch (Throwable $e) {
+            Log::error('Premium missed Level Income posting failed: '.$e->getMessage());
+            throw $e;
+        } finally {
+            if ($sharedLocks !== []) {
+                $this->businessDateLock->releaseAll($sharedLocks);
+            }
+            optional($lock)->release();
+        }
+
+        return [
+            'posted_lines' => $postedLines,
+            'skipped_existing' => $skippedExisting,
+            'purchase_ids' => $purchaseIds,
+            'total_credited' => $totalCredited,
+            'as_of' => $today->toDateString(),
+            'fail_closed' => [],
         ];
     }
 
@@ -478,61 +710,7 @@ class PremiumPackageIdMismatchRemediation
             && ! $this->policy->levelSourceEligible($purchase, $joined)
             && $this->policy->levelSourceEligible($purchase, $premium);
 
-        $lastPosted = PackageLevelAccrual::query()
-            ->where('package_purchase_id', $purchase->id)
-            ->whereIn('status', ['accrued', 'calculated'])
-            ->max('business_date');
-
-        $firstAffected = null;
-        if ($blockedByWrongFk) {
-            $firstAffected = $lastPosted
-                ? CarbonImmutable::parse((string) $lastPosted, $this->policy->businessTimezone())->addDay()->toDateString()
-                : ($allowedFirst?->toDateString());
-        } elseif ($allowedFirst !== null && (int) ($lastPosted ? 1 : 0) === 0) {
-            $firstAffected = $allowedFirst->toDateString();
-        }
-
-        // Recovery preview enumerates expected gaps even when live tour posting is locked.
-        // Posting/credits remain unauthorized; this block never writes accruals or wallets.
-        $missedDays = [];
-        $expectedTotal = '0.0000';
-        if ($originalFirst !== null && $allowedFirst !== null && $premium !== null
-            && $this->policy->levelSourceEligible($purchase, $premium)) {
-            $windowLast = $originalFirst->addDays($days - 1);
-            $cursor = $allowedFirst->greaterThan($originalFirst) ? $allowedFirst : $originalFirst;
-            while ($cursor->lessThanOrEqualTo($today) && $cursor->lessThanOrEqualTo($windowLast)) {
-                $date = $cursor->toDateString();
-                $beneficiaries = $this->beneficiariesForDate($purchase, $pool, $date);
-                $lines = [];
-                $dayTotal = '0.0000';
-                foreach ($beneficiaries as $line) {
-                    $key = $purchase->id.'|'.$line['member_id'].'|'.$date;
-                    $already = PackageLevelAccrual::query()
-                        ->where('idempotency_key', $key)
-                        ->whereIn('status', ['accrued', 'calculated'])
-                        ->exists();
-                    if ($already) {
-                        continue;
-                    }
-                    $lines[] = $line + ['idempotency_key' => $key, 'already_posted' => false];
-                    $dayTotal = bcadd($dayTotal, (string) $line['amount'], 4);
-                }
-                if ($lines !== []) {
-                    if ($firstAffected === null || $date < $firstAffected) {
-                        $firstAffected = $date;
-                    }
-                    $missedDays[] = [
-                        'business_date' => $date,
-                        'day_total' => $dayTotal,
-                        'beneficiaries' => $lines,
-                    ];
-                    $expectedTotal = bcadd($expectedTotal, $dayTotal, 4);
-                }
-                $cursor = $cursor->addDay();
-            }
-        }
-
-        return [
+        $base = [
             'purchase_id' => (int) $purchase->id,
             'member_id' => (string) $purchase->member_id,
             'package_code' => (string) $purchase->package_code,
@@ -543,35 +721,154 @@ class PremiumPackageIdMismatchRemediation
             'level_source_eligible_premium' => $this->policy->levelSourceEligible($purchase, $premium),
             'original_first_accrual_date' => $originalFirst?->toDateString(),
             'allowed_first_income_date' => $allowedFirst?->toDateString(),
-            'last_posted_level_date' => $lastPosted,
-            'first_affected_business_date' => $firstAffected,
             'pool' => $pool,
             'commission_days' => $days,
+            'missed_day_count' => 0,
+            'missed_dates' => [],
+            'missed_days' => [],
+            'expected_commission_total_if_posted' => '0.0000',
+            'eligibility_basis' => 'historical_as_of_business_date_legacy_unlock',
+            'sponsor_chain_basis' => 'current_sponsor_id',
+            'fail_closed' => false,
+            'tour_posting_authorized' => $this->activation->tourPostingAuthorized(),
+        ];
+
+        if ($definition === null || ($definition['commission_pool'] ?? null) === null || $days <= 0) {
+            return array_merge($base, [
+                'fail_closed' => true,
+                'reason' => 'Premium Level Income definition cannot be established.',
+            ]);
+        }
+        if ($premium === null || ! $this->policy->levelSourceEligible($purchase, $premium)) {
+            return array_merge($base, [
+                'fail_closed' => true,
+                'reason' => 'Premium Level Income source eligibility cannot be established.',
+            ]);
+        }
+        if ($originalFirst === null || $allowedFirst === null) {
+            return array_merge($base, [
+                'fail_closed' => true,
+                'reason' => 'Historical first accrual / allowed income date cannot be established.',
+            ]);
+        }
+        if (Member::query()->where('member_id', $purchase->member_id)->doesntExist()) {
+            return array_merge($base, [
+                'fail_closed' => true,
+                'reason' => 'Source member record is missing; sponsor chain cannot be reconstructed.',
+            ]);
+        }
+
+        $lastPosted = PackageLevelAccrual::query()
+            ->where('package_purchase_id', $purchase->id)
+            ->whereIn('status', ['accrued', 'calculated'])
+            ->max('business_date');
+
+        $firstAffected = null;
+        if ($blockedByWrongFk) {
+            $firstAffected = $lastPosted
+                ? CarbonImmutable::parse((string) $lastPosted, $this->policy->businessTimezone())->addDay()->toDateString()
+                : $allowedFirst->toDateString();
+        } elseif ($lastPosted === null) {
+            $firstAffected = $allowedFirst->toDateString();
+        }
+
+        $missedDays = [];
+        $expectedTotal = '0.0000';
+        $windowLast = $originalFirst->addDays($days - 1);
+        $cursor = $allowedFirst->greaterThan($originalFirst) ? $allowedFirst : $originalFirst;
+        while ($cursor->lessThanOrEqualTo($today) && $cursor->lessThanOrEqualTo($windowLast)) {
+            $date = $cursor->toDateString();
+            $walk = $this->beneficiariesForDate($purchase, $pool, $date);
+            if (($walk['fail_closed'] ?? false) === true) {
+                return array_merge($base, [
+                    'fail_closed' => true,
+                    'reason' => (string) ($walk['reason'] ?? 'Historical upline eligibility cannot be reconstructed.'),
+                    'last_posted_level_date' => $lastPosted,
+                    'first_affected_business_date' => $firstAffected,
+                ]);
+            }
+
+            $lines = [];
+            $dayTotal = '0.0000';
+            foreach ($walk['lines'] as $line) {
+                $key = $purchase->id.'|'.$line['member_id'].'|'.$date;
+                $already = PackageLevelAccrual::query()
+                    ->where('idempotency_key', $key)
+                    ->whereIn('status', ['accrued', 'calculated'])
+                    ->exists();
+                if ($already) {
+                    continue;
+                }
+                $lines[] = $line + ['idempotency_key' => $key, 'already_posted' => false];
+                $dayTotal = bcadd($dayTotal, (string) $line['amount'], 4);
+            }
+            if ($lines !== []) {
+                if ($firstAffected === null || $date < $firstAffected) {
+                    $firstAffected = $date;
+                }
+                $missedDays[] = [
+                    'business_date' => $date,
+                    'day_total' => $dayTotal,
+                    'beneficiaries' => $lines,
+                ];
+                $expectedTotal = bcadd($expectedTotal, $dayTotal, 4);
+            }
+            $cursor = $cursor->addDay();
+        }
+
+        return array_merge($base, [
+            'last_posted_level_date' => $lastPosted,
+            'first_affected_business_date' => $firstAffected,
             'missed_day_count' => count($missedDays),
             'missed_dates' => array_column($missedDays, 'business_date'),
             'missed_days' => $missedDays,
             'expected_commission_total_if_posted' => $expectedTotal,
-            'tour_posting_authorized' => $this->activation->tourPostingAuthorized(),
-        ];
+            'fail_closed' => false,
+        ]);
     }
 
     /**
-     * @return list<array{member_id: string, level: int, rate: string, amount: string, exclude_reasons: list<string>}>
+     * Historical beneficiaries for one business date.
+     * Legacy unlock ladder + as-of directs/recipient qualification. Never uses current unlock/grandfather.
+     *
+     * @return array{fail_closed: bool, reason?: string, lines: list<array<string, mixed>>}
      */
     private function beneficiariesForDate(PackagePurchase $purchase, string $pool, string $businessDate): array
     {
         $source = Member::query()->where('member_id', $purchase->member_id)->first();
         if ($source === null) {
-            return [];
+            return [
+                'fail_closed' => true,
+                'reason' => 'Source member missing on '.$businessDate.'.',
+                'lines' => [],
+            ];
         }
 
+        $context = $this->levelRules->postingContextFor($purchase, $businessDate);
+        if (($context['mode'] ?? null) === LevelIncomeRuleResolver::MODE_AUTHORIZED) {
+            return [
+                'fail_closed' => true,
+                'reason' => 'Authorized/grandfather unlock applies on '.$businessDate
+                    .'; and cannot be reconstructed historically for recovery. Fail closed.',
+                'lines' => [],
+            ];
+        }
+
+        $asOfEnd = $this->eligibility->businessAsOfEnd($businessDate);
         $lines = [];
         $cursor = $source->sponsor_id;
         $seen = [$source->member_id => true];
 
         for ($level = 1; $level <= ReferralLevelEligibility::MAX_LEVELS; $level++) {
-            if (! filled($cursor) || isset($seen[$cursor])) {
+            if (! filled($cursor)) {
                 break;
+            }
+            if (isset($seen[$cursor])) {
+                return [
+                    'fail_closed' => true,
+                    'reason' => 'Circular sponsor chain detected at '.$cursor.' on '.$businessDate.'.',
+                    'lines' => [],
+                ];
             }
             $seen[$cursor] = true;
             if ($cursor === $this->policy->adminRootId()) {
@@ -579,32 +876,43 @@ class PremiumPackageIdMismatchRemediation
             }
             $sponsor = Member::query()->where('member_id', $cursor)->first();
             if ($sponsor === null) {
-                break;
+                return [
+                    'fail_closed' => true,
+                    'reason' => 'Broken sponsor chain at '.$cursor.' on '.$businessDate
+                        .'; (current sponsor_id has no member row).',
+                    'lines' => [],
+                ];
             }
 
-            $exclude = [];
-            $unlocked = (int) ($this->eligibility->forMember($sponsor->member_id, $purchase, $businessDate)['unlocked_levels'] ?? 0);
+            $directsAsOf = $this->eligibility->qualifyingDirectCountAsOf(
+                $sponsor->member_id,
+                $businessDate,
+                $asOfEnd
+            );
+            $unlocked = $this->levelRules->legacyLevelsForCount($directsAsOf);
+
             $recipientOk = Member::query()
                 ->where('member_id', $sponsor->member_id)
-                ->whereExists(function ($query): void {
-                    $this->eligibility->qualifyingPurchaseConstraint($query);
+                ->whereExists(function ($query) use ($asOfEnd): void {
+                    $this->eligibility->qualifyingPurchaseConstraintAsOf($query, $asOfEnd);
                 })
                 ->exists();
             $payOk = $this->paymentControls->allowsLevel($sponsor->member_id, $businessDate);
+
+            $exclude = [];
             if (! $recipientOk) {
-                $exclude[] = 'recipient_ineligible';
+                $exclude[] = 'recipient_ineligible_as_of';
             }
             if ($unlocked < $level) {
-                $exclude[] = 'unlock_lt_level';
+                $exclude[] = 'unlock_lt_level_as_of';
             }
             if (! $payOk) {
                 $exclude[] = 'payment_blocked';
             }
 
             if ($exclude === []) {
-                $rate = $this->levelRules->rateForLevelForPurchase($purchase, $businessDate, $level)
-                    ?? CommissionPlan::RATE_BY_LEVEL[$level]
-                    ?? null;
+                // Legacy recovery rates: hard-coded chart only (no authorized rate version).
+                $rate = CommissionPlan::RATE_BY_LEVEL[$level] ?? null;
                 $amount = $rate !== null ? $this->policy->levelAmount($pool, $level, $rate) : null;
                 if ($amount !== null && bccomp($amount, '0', 4) === 1) {
                     $lines[] = [
@@ -612,6 +920,8 @@ class PremiumPackageIdMismatchRemediation
                         'level' => $level,
                         'rate' => (string) $rate,
                         'amount' => $amount,
+                        'unlocked_levels_as_of' => $unlocked,
+                        'qualifying_directs_as_of' => $directsAsOf,
                         'exclude_reasons' => [],
                     ];
                 }
@@ -620,7 +930,118 @@ class PremiumPackageIdMismatchRemediation
             $cursor = $sponsor->sponsor_id;
         }
 
-        return $lines;
+        return ['fail_closed' => false, 'lines' => $lines];
+    }
+
+    /**
+     * Shared exclusive locks with financial:daily / Tour recovery for each recovered business date.
+     *
+     * @param  list<string>  $businessDates
+     * @return list<\Illuminate\Contracts\Cache\Lock>
+     */
+    private function acquireSharedFinancialLocks(array $businessDates): array
+    {
+        $dates = array_values(array_unique(array_filter(array_map(
+            static fn ($d): string => is_string($d) ? trim($d) : '',
+            $businessDates
+        ))));
+        sort($dates);
+        if ($dates === []) {
+            return [];
+        }
+
+        $locks = [];
+        try {
+            $rule = $this->businessDateLock->makeRuleGuard();
+            if (! $rule->get()) {
+                throw new RuntimeException(
+                    'Cannot post Premium missed Level Income while Level Income rules or another financial run holds '
+                    .$this->businessDateLock->ruleGuardKey().'. No wallet was credited.'
+                );
+            }
+            $locks[] = $rule;
+
+            $plan = $this->businessDateLock->makePackagePlanGuard();
+            if (! $plan->get()) {
+                throw new RuntimeException(
+                    'Cannot post Premium missed Level Income while package plan cutover holds '
+                    .$this->businessDateLock->packagePlanGuardKey().'. No wallet was credited.'
+                );
+            }
+            $locks[] = $plan;
+
+            foreach ($dates as $date) {
+                $dateLock = $this->businessDateLock->make($date);
+                if (! $dateLock->get()) {
+                    throw new RuntimeException(
+                        'Package income for '.$date.' is already running (shared scheduler lock). No wallet was credited.'
+                    );
+                }
+                $locks[] = $dateLock;
+            }
+        } catch (Throwable $e) {
+            $this->businessDateLock->releaseAll($locks);
+            throw $e;
+        }
+
+        return $locks;
+    }
+
+    /**
+     * @param  array<string, string>  $row
+     */
+    private function creditRecoveryLine(array $row): bool
+    {
+        $member = Member::query()->where('member_id', $row['member_id'])->lockForUpdate()->first();
+        if ($member === null || $member->member_id === $this->policy->adminRootId()) {
+            return false;
+        }
+        if (! $this->paymentControls->allowsLevel($member->member_id, $row['business_date'])) {
+            return false;
+        }
+
+        $key = $row['purchase_id'].'|'.$row['member_id'].'|'.$row['business_date'];
+        if (PackageLevelAccrual::query()->where('idempotency_key', $key)->lockForUpdate()->exists()) {
+            return false;
+        }
+
+        PackageLevelAccrual::query()->create([
+            'reference' => $row['reference'],
+            'idempotency_key' => $key,
+            'package_purchase_id' => (int) $row['purchase_id'],
+            'member_id' => $member->member_id,
+            'member_name' => $member->member_name,
+            'from_member_id' => $row['from_member_id'],
+            'from_member_name' => $row['from_member_name'],
+            'level' => (int) $row['level'],
+            'package_code' => $row['package_code'],
+            'package_name' => $row['package_name'],
+            'business_date' => $row['business_date'],
+            'pool_amount' => $row['pool'],
+            'rate_percentage' => $row['rate'],
+            'amount' => $row['amount'],
+            'status' => 'calculated',
+        ]);
+
+        $accrual = PackageLevelAccrual::query()->where('idempotency_key', $key)->lockForUpdate()->firstOrFail();
+        $movement = $this->spendable->credit($member, $row['amount']);
+        $member->save();
+        $accrual->forceFill(['status' => 'accrued'])->save();
+
+        app(WalletLedgerPoster::class)->append(
+            WalletLedgerDirection::CREDIT,
+            $member->member_id,
+            'working',
+            $row['amount'],
+            $row['reference'],
+            $row['reference'],
+            'Premium missed Level Income recovery credit into Unified Wallet.',
+            (int) $row['purchase_id'],
+            $movement['opening'],
+            $movement['closing']
+        );
+
+        return true;
     }
 
     private function packageByCode(string $code): ?Package

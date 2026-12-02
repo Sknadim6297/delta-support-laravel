@@ -130,6 +130,8 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
         $this->assertFalse($preview['mutates']);
         $this->assertFalse($preview['credits_wallets']);
         $this->assertFalse($preview['posting_authorized']);
+        $this->assertSame('historical_as_of_business_date_legacy_unlock', $preview['eligibility_basis']);
+        $this->assertSame([], $preview['fail_closed_purchase_ids']);
         $this->assertSame('2026-11-14', $preview['first_affected_business_date']);
         $this->assertGreaterThan(0, bccomp($preview['expected_commission_total_if_posted'], '0', 4));
 
@@ -137,8 +139,10 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
         $this->assertTrue($purchase8['blocked_by_wrong_package_id']);
         $this->assertFalse($purchase8['level_source_eligible_joined']);
         $this->assertTrue($purchase8['level_source_eligible_premium']);
+        $this->assertSame('2026-11-14', $purchase8['missed_days'][0]['business_date']);
         $this->assertNotEmpty($purchase8['missed_days'][0]['beneficiaries']);
         $this->assertSame('0.6000', $purchase8['missed_days'][0]['beneficiaries'][0]['amount']);
+        $this->assertArrayHasKey('unlocked_levels_as_of', $purchase8['missed_days'][0]['beneficiaries'][0]);
         $this->assertSame(0, PackageLevelAccrual::query()->whereIn('package_purchase_id', [8, 12, 25])->count());
         $this->assertSame(0, WalletLedgerEntry::query()->count());
         unset($admin);
@@ -388,6 +392,234 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
         unset($premium);
     }
 
+    public function test_historical_as_of_unlock_does_not_apply_current_eligibility_retrospectively(): void
+    {
+        config([
+            'deltasupport.package_income.packages.DST-TOUR-003' => [
+                'roi_daily' => '2.5000',
+                'roi_days' => 1000,
+                'commission_pool' => '2.4000',
+                'commission_days' => 400,
+            ],
+        ]);
+        [, $vip, $premium] = $this->seedCatalog();
+        $this->seedMismatchedPurchases($vip, $premium);
+        PackageIncomeActivation::query()->create([
+            'package_code' => 'DST-TOUR-003',
+            'activation_business_date' => '2026-11-14',
+            'activated_at' => now(),
+            'activated_by' => 'test',
+            'confirm_token' => TourPackageIncomeActivation::CONFIRM,
+            'terms_snapshot' => [],
+        ]);
+
+        // Move ST100016's qualifying purchase to after Nov 14 so current unlock would include them,
+        // but historical as-of Nov 14 must exclude them as recipient/L1.
+        PackagePurchase::query()
+            ->where('member_id', 'ST100016')
+            ->where('package_code', 'DST-ROI-002')
+            ->update([
+                'submitted_at' => '2026-11-20 12:00:00',
+                'reviewed_at' => '2026-11-20 12:00:00',
+            ]);
+
+        $preview = app(PremiumPackageIdMismatchRemediation::class)->previewMissedLevelIncome('2026-11-14');
+        $this->assertSame('historical_as_of_business_date_legacy_unlock', $preview['eligibility_basis']);
+        $this->assertSame([], $preview['fail_closed_purchase_ids']);
+        $purchase8 = collect($preview['purchases'])->firstWhere('purchase_id', 8);
+        $day = collect($purchase8['missed_days'] ?? [])->firstWhere('business_date', '2026-11-14');
+        $this->assertNotNull($day);
+        $this->assertNotContains('ST100016', collect($day['beneficiaries'])->pluck('member_id')->all());
+
+        $later = app(PremiumPackageIdMismatchRemediation::class)->previewMissedLevelIncome('2026-11-20');
+        $day20 = collect(collect($later['purchases'])->firstWhere('purchase_id', 8)['missed_days'] ?? [])
+            ->firstWhere('business_date', '2026-11-20');
+        $this->assertNotNull($day20);
+        $this->assertContains('ST100016', collect($day20['beneficiaries'])->pluck('member_id')->all());
+        unset($premium);
+    }
+
+    public function test_recovery_posting_is_gated_credits_working_wallet_once_and_rolls_back(): void
+    {
+        config([
+            'deltasupport.package_income.packages.DST-TOUR-003' => [
+                'roi_daily' => '2.5000',
+                'roi_days' => 1000,
+                'commission_pool' => '2.4000',
+                'commission_days' => 400,
+            ],
+        ]);
+        [$admin, $vip, $premium] = $this->seedCatalog();
+        $this->seedMismatchedPurchases($vip, $premium);
+        PackageIncomeActivation::query()->create([
+            'package_code' => 'DST-TOUR-003',
+            'activation_business_date' => '2026-11-14',
+            'activated_at' => now(),
+            'activated_by' => 'test',
+            'confirm_token' => TourPackageIncomeActivation::CONFIRM,
+            'terms_snapshot' => [],
+        ]);
+
+        $service = app(PremiumPackageIdMismatchRemediation::class);
+        try {
+            $service->postMissedLevelIncome($admin, PremiumPackageIdMismatchRemediation::POSTING_CONFIRM, '2026-11-14');
+            $this->fail('Posting must stay gated.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('not authorized', $e->getMessage());
+        }
+        $this->assertSame(0, PackageLevelAccrual::query()->count());
+        $this->assertSame(0, WalletLedgerEntry::query()->count());
+
+        config(['deltasupport.premium_package_id_mismatch.recovery_posting_authorized' => true]);
+        $walletBefore = bcadd((string) Member::query()->sum('working_wallet_amount'), '0', 4);
+
+        $first = $service->postMissedLevelIncome($admin, PremiumPackageIdMismatchRemediation::POSTING_CONFIRM, '2026-11-14');
+        $this->assertGreaterThan(0, $first['posted_lines']);
+        $this->assertSame(
+            bcadd($walletBefore, $first['total_credited'], 4),
+            bcadd((string) Member::query()->sum('working_wallet_amount'), '0', 4)
+        );
+        $this->assertSame($first['posted_lines'], WalletLedgerEntry::query()->where('wallet', 'working')->count());
+        $this->assertSame(1, AdminActivityLog::query()
+            ->where('action', PremiumPackageIdMismatchRemediation::AUDIT_POSTING)
+            ->count());
+
+        $second = $service->postMissedLevelIncome($admin, PremiumPackageIdMismatchRemediation::POSTING_CONFIRM, '2026-11-14');
+        $this->assertSame(0, $second['posted_lines']);
+        $this->assertSame($first['total_credited'], bcadd(
+            bcsub((string) Member::query()->sum('working_wallet_amount'), $walletBefore, 4),
+            '0',
+            4
+        ));
+
+        // Rollback: force fingerprint failure after a credit by mutating wallet mid-create.
+        PackageLevelAccrual::query()->delete();
+        WalletLedgerEntry::query()->delete();
+        AdminActivityLog::query()->where('action', PremiumPackageIdMismatchRemediation::AUDIT_POSTING)->delete();
+        Member::query()->update(['working_wallet_amount' => '0.0000']);
+
+        PackageLevelAccrual::creating(function (): void {
+            Member::query()->where('member_id', 'ST100016')->update(['working_wallet_amount' => '50.0000']);
+        });
+        try {
+            $service->postMissedLevelIncome($admin, PremiumPackageIdMismatchRemediation::POSTING_CONFIRM, '2026-11-14');
+            $this->fail('Fingerprint drift must abort posting.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('fingerprint drift', $e->getMessage());
+        } finally {
+            PackageLevelAccrual::flushEventListeners();
+        }
+
+        $this->assertSame(0, PackageLevelAccrual::query()->count());
+        $this->assertSame(0, WalletLedgerEntry::query()->count());
+        unset($vip, $premium);
+    }
+
+    public function test_preview_survives_package_id_correction_and_scheduler_avoids_duplicates(): void
+    {
+        config([
+            'deltasupport.package_income.enabled' => true,
+            'deltasupport.package_income.tour_posting_authorized' => true,
+            'deltasupport.premium_package_id_mismatch.correction_authorized' => true,
+            'deltasupport.premium_package_id_mismatch.recovery_posting_authorized' => true,
+            'deltasupport.package_income.packages.DST-TOUR-003' => [
+                'roi_daily' => '2.5000',
+                'roi_days' => 1000,
+                'commission_pool' => '2.4000',
+                'commission_days' => 400,
+            ],
+            'deltasupport.package_income.packages.DST-ROI-002' => [
+                'roi_daily' => '0.2500',
+                'roi_days' => 800,
+                'commission_pool' => '0.2400',
+                'commission_days' => 400,
+            ],
+        ]);
+        [$admin, $vip, $premium] = $this->seedCatalog();
+        $this->seedMismatchedPurchases($vip, $premium);
+        PackageIncomeActivation::query()->create([
+            'package_code' => 'DST-TOUR-003',
+            'activation_business_date' => '2026-11-14',
+            'activated_at' => now(),
+            'activated_by' => 'test',
+            'confirm_token' => TourPackageIncomeActivation::CONFIRM,
+            'terms_snapshot' => [],
+        ]);
+
+        $service = app(PremiumPackageIdMismatchRemediation::class);
+        $service->applyCorrections($admin, PremiumPackageIdMismatchRemediation::CORRECT_CONFIRM);
+        foreach ([8, 12, 25] as $id) {
+            $this->assertSame((int) $premium->id, (int) PackagePurchase::query()->find($id)->package_id);
+        }
+
+        $previewAfter = $service->previewMissedLevelIncome('2026-11-14');
+        $this->assertFalse($previewAfter['mutates']);
+        $this->assertGreaterThan(0, bccomp($previewAfter['expected_commission_total_if_posted'], '0', 4));
+        $purchase8 = collect($previewAfter['purchases'])->firstWhere('purchase_id', 8);
+        $this->assertFalse($purchase8['blocked_by_wrong_package_id']);
+        $this->assertTrue($purchase8['level_source_eligible_joined']);
+
+        $posted = $service->postMissedLevelIncome($admin, PremiumPackageIdMismatchRemediation::POSTING_CONFIRM, '2026-11-14');
+        $this->assertGreaterThan(0, $posted['posted_lines']);
+
+        $previewEmpty = $service->previewMissedLevelIncome('2026-11-14');
+        $this->assertSame('0.0000', $previewEmpty['expected_commission_total_if_posted']);
+
+        $plan = app(PackageIncomeAccrual::class)->runControlled('2026-11-14', true);
+        $dupes = collect($plan['commissions'])
+            ->where('package_code', 'DST-TOUR-003')
+            ->filter(fn (array $row): bool => in_array((int) $row['purchase_id'], [8, 12, 25], true));
+        $this->assertSame(0, $dupes->count());
+        unset($vip);
+    }
+
+    public function test_recovery_fails_closed_on_broken_sponsor_chain(): void
+    {
+        config([
+            'deltasupport.package_income.packages.DST-TOUR-003' => [
+                'roi_daily' => '2.5000',
+                'roi_days' => 1000,
+                'commission_pool' => '2.4000',
+                'commission_days' => 400,
+            ],
+        ]);
+        [, $vip, $premium] = $this->seedCatalog();
+        $this->seedMismatchedPurchases($vip, $premium);
+        PackageIncomeActivation::query()->create([
+            'package_code' => 'DST-TOUR-003',
+            'activation_business_date' => '2026-11-14',
+            'activated_at' => now(),
+            'activated_by' => 'test',
+            'confirm_token' => TourPackageIncomeActivation::CONFIRM,
+            'terms_snapshot' => [],
+        ]);
+
+        Member::query()->where('member_id', 'ST100016')->update(['sponsor_id' => 'STMISSING']);
+
+        $preview = app(PremiumPackageIdMismatchRemediation::class)->previewMissedLevelIncome('2026-11-14');
+        $this->assertContains(8, $preview['fail_closed_purchase_ids']);
+        $this->assertSame('0.0000', $preview['expected_commission_total_if_posted']);
+        $purchase8 = collect($preview['purchases'])->firstWhere('purchase_id', 8);
+        $this->assertTrue($purchase8['fail_closed']);
+        $this->assertStringContainsString('Broken sponsor chain', (string) $purchase8['reason']);
+
+        config(['deltasupport.premium_package_id_mismatch.recovery_posting_authorized' => true]);
+        $admin = User::factory()->create(['is_admin' => true]);
+        try {
+            app(PremiumPackageIdMismatchRemediation::class)->postMissedLevelIncome(
+                $admin,
+                PremiumPackageIdMismatchRemediation::POSTING_CONFIRM,
+                '2026-11-14'
+            );
+            $this->fail('Broken chain must fail closed.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('Historical eligibility cannot be established', $e->getMessage());
+        }
+        $this->assertSame(0, PackageLevelAccrual::query()->count());
+        $this->assertSame(0, WalletLedgerEntry::query()->count());
+        unset($premium);
+    }
+
     public function test_fallback_skips_missing_catalog_code_without_processing_wrong_package(): void
     {
         config([
@@ -608,7 +840,7 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
 
     private function member(string $memberId, string $sponsorId): Member
     {
-        return Member::query()->create([
+        $member = Member::query()->create([
             'member_id' => $memberId,
             'sponsor_id' => $sponsorId,
             'sponsor_name' => 'Sponsor',
@@ -620,5 +852,13 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
             'working_wallet_amount' => '0.0000',
             'activation_wallet_amount' => '0.0000',
         ]);
+
+        // Historical as-of unlock requires membership to predate the recovery window.
+        DB::table('members')->where('id', $member->id)->update([
+            'created_at' => '2026-01-01 00:00:00',
+            'updated_at' => '2026-01-01 00:00:00',
+        ]);
+
+        return $member->fresh();
     }
 }
