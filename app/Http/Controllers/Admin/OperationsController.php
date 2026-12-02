@@ -76,6 +76,7 @@ class OperationsController extends Controller
         return view('admin.finance.history', [
             'kind' => 'roi',
             'rows' => $history->roi(null, (string) $request->query('q', ''), 15),
+            'totalAmount' => $history->roiTotal(null),
         ]);
     }
 

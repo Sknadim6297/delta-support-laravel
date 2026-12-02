@@ -4,7 +4,12 @@
 @section('content')
 <div class="ds-finance">
     @if ($kind === 'roi')
-        <x-ui.alert type="info">Each row is the amount already posted for that date. It follows the purchase snapshot. Opening this page does not apply the current package offer and does not credit a wallet.</x-ui.alert>
+        <x-ui.alert type="info">Each row is the amount already posted for that date, including any audited day adjustment. Opening this page does not credit a wallet.</x-ui.alert>
+        @isset($totalAmount)
+            <div class="ds-stat-grid" style="margin-bottom:1rem;">
+                <x-ui.stat class="ds-tone-green" label="Total ROI (USDT)" :value="\App\Support\MoneyDisplay::usdt($totalAmount)" hint="Posted accruals plus day adjustments" />
+            </div>
+        @endisset
     @endif
     <form class="ds-searchbar" method="GET">
         <input name="q" value="{{ request('q') }}" placeholder="Search reference" aria-label="Search your records">
