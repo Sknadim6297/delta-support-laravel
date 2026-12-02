@@ -187,35 +187,38 @@ class LevelIncomeDirectQualification
     }
 
     /**
-     * Historical reconstruction of breakdownForVersion as-of end of $businessDate.
-     * Used by Premium missed-LI recovery only — does not change live accrual.
+     * Historical reconstruction of breakdownForVersion as-of an explicit instant
+     * (defaults to end of $businessDate). Premium missed-LI recovery passes the
+     * financial:daily schedule instant. Does not change live accrual.
      *
      * @return array<string, mixed>
      */
     public function breakdownForVersionAsOf(
         string $memberId,
         LevelIncomeRuleVersion $version,
-        string $businessDate
+        string $businessDate,
+        ?\Carbon\CarbonImmutable $asOfInstant = null
     ): array {
-        $asOfEnd = $this->eligibility()->businessAsOfEnd($businessDate);
+        $asOf = $asOfInstant ?? $this->eligibility()->businessAsOfEnd($businessDate);
         $basis = $this->normalizeBasis($version->direct_qualification_basis ?? null);
         $tourOnly = (bool) ($version->tour_only_qualifies_for_unlock ?? false);
 
         if ($basis === self::BASIS_COMBINED_JOINING_AND_PURCHASE) {
-            return $this->combinedBreakdownAsOf($memberId, $version, $tourOnly, $asOfEnd);
+            return $this->combinedBreakdownAsOf($memberId, $version, $tourOnly, $asOf);
         }
 
         $metric = match ($basis) {
-            self::BASIS_REGISTERED_DIRECTS => $this->eligibility()->directCountAsOf($memberId, $businessDate, $asOfEnd),
-            self::BASIS_APPROVED_PACKAGE_DIRECTS => $this->uniqueDirectsWithApprovedPackagesAsOf($memberId, $tourOnly, false, $asOfEnd),
-            self::BASIS_APPROVED_PACKAGE_PURCHASE_COUNT => $this->approvedPurchaseCountByDirectsAsOf($memberId, $tourOnly, false, $asOfEnd),
-            default => $this->uniqueDirectsWithApprovedPackagesAsOf($memberId, $tourOnly, true, $asOfEnd),
+            self::BASIS_REGISTERED_DIRECTS => $this->eligibility()->directCountAsOf($memberId, $businessDate, $asOf),
+            self::BASIS_APPROVED_PACKAGE_DIRECTS => $this->uniqueDirectsWithApprovedPackagesAsOf($memberId, $tourOnly, false, $asOf),
+            self::BASIS_APPROVED_PACKAGE_PURCHASE_COUNT => $this->approvedPurchaseCountByDirectsAsOf($memberId, $tourOnly, false, $asOf),
+            default => $this->uniqueDirectsWithApprovedPackagesAsOf($memberId, $tourOnly, true, $asOf),
         };
 
         return [
             'mode' => 'single_basis',
             'basis' => $basis,
             'as_of' => $businessDate,
+            'as_of_instant' => $this->eligibility()->toDatabaseInstant($asOf),
             'tour_only_qualifies_for_unlock' => $tourOnly,
             'joining_enabled' => $basis === self::BASIS_REGISTERED_DIRECTS,
             'purchase_enabled' => $basis !== self::BASIS_REGISTERED_DIRECTS,
@@ -259,9 +262,10 @@ class LevelIncomeDirectQualification
     public function isPersonallyActivatedForVersionAsOf(
         string $memberId,
         LevelIncomeRuleVersion $version,
-        string $businessDate
+        string $businessDate,
+        ?\Carbon\CarbonImmutable $asOfInstant = null
     ): bool {
-        $asOfEnd = $this->eligibility()->businessAsOfEnd($businessDate);
+        $asOf = $asOfInstant ?? $this->eligibility()->businessAsOfEnd($businessDate);
         $basis = $this->normalizeBasis($version->direct_qualification_basis ?? null);
         $tourOnly = (bool) ($version->tour_only_qualifies_for_unlock ?? false);
         $scope = $this->normalizePurchaseScope($version->combined_purchase_scope ?? null);
@@ -270,8 +274,8 @@ class LevelIncomeDirectQualification
 
         return Member::query()
             ->where('member_id', $memberId)
-            ->whereExists(function ($query) use ($tourOnly, $incomeEligibleOnly, $asOfEnd): void {
-                $this->approvedPurchaseExistsConstraintAsOf($query, $tourOnly, $incomeEligibleOnly, $asOfEnd);
+            ->whereExists(function ($query) use ($tourOnly, $incomeEligibleOnly, $asOf): void {
+                $this->approvedPurchaseExistsConstraintAsOf($query, $tourOnly, $incomeEligibleOnly, $asOf);
             })
             ->exists();
     }
@@ -790,10 +794,12 @@ class LevelIncomeDirectQualification
         bool $incomeEligibleOnly,
         \Carbon\CarbonImmutable $asOfEnd
     ): int {
+        $asOfDb = $this->eligibility()->toDatabaseInstant($asOfEnd);
+
         return Member::query()
             ->where('sponsor_id', $memberId)
             ->where('member_id', '!=', $memberId)
-            ->where('created_at', '<=', $asOfEnd)
+            ->where('created_at', '<=', $asOfDb)
             ->whereExists(function ($query) use ($includeTourOnly, $incomeEligibleOnly, $asOfEnd): void {
                 $this->approvedPurchaseExistsConstraintAsOf($query, $includeTourOnly, $incomeEligibleOnly, $asOfEnd);
             })
@@ -806,10 +812,11 @@ class LevelIncomeDirectQualification
         bool $incomeEligibleOnly,
         \Carbon\CarbonImmutable $asOfEnd
     ): int {
+        $asOfDb = $this->eligibility()->toDatabaseInstant($asOfEnd);
         $directIds = Member::query()
             ->where('sponsor_id', $memberId)
             ->where('member_id', '!=', $memberId)
-            ->where('created_at', '<=', $asOfEnd)
+            ->where('created_at', '<=', $asOfDb)
             ->pluck('member_id')
             ->all();
         if ($directIds === []) {
@@ -822,7 +829,7 @@ class LevelIncomeDirectQualification
             ->whereNotNull('reviewed_at')
             ->whereRaw(
                 'COALESCE(package_purchases.reviewed_at, package_purchases.submitted_at, package_purchases.created_at) <= ?',
-                [$asOfEnd->toDateTimeString()]
+                [$asOfDb]
             );
 
         $this->applyPackageTypeFilter($query, $includeTourOnly, $incomeEligibleOnly);
@@ -836,13 +843,14 @@ class LevelIncomeDirectQualification
         bool $incomeEligibleOnly,
         \Carbon\CarbonImmutable $asOfEnd
     ): int {
+        $asOfDb = $this->eligibility()->toDatabaseInstant($asOfEnd);
         $query = PackagePurchase::query()
             ->where('member_id', $memberId)
             ->where('status', PackagePurchase::APPROVED)
             ->whereNotNull('reviewed_at')
             ->whereRaw(
                 'COALESCE(package_purchases.reviewed_at, package_purchases.submitted_at, package_purchases.created_at) <= ?',
-                [$asOfEnd->toDateTimeString()]
+                [$asOfDb]
             );
 
         $this->applyPackageTypeFilter($query, $includeTourOnly, $incomeEligibleOnly);
@@ -856,6 +864,7 @@ class LevelIncomeDirectQualification
         bool $incomeEligibleOnly,
         \Carbon\CarbonImmutable $asOfEnd
     ): void {
+        $asOfDb = $this->eligibility()->toDatabaseInstant($asOfEnd);
         $query->selectRaw('1')
             ->from('package_purchases')
             ->whereColumn('package_purchases.member_id', 'members.member_id')
@@ -863,7 +872,7 @@ class LevelIncomeDirectQualification
             ->whereNotNull('package_purchases.reviewed_at')
             ->whereRaw(
                 'COALESCE(package_purchases.reviewed_at, package_purchases.submitted_at, package_purchases.created_at) <= ?',
-                [$asOfEnd->toDateTimeString()]
+                [$asOfDb]
             );
 
         $this->applyPackageTypeFilter($query, $includeTourOnly, $incomeEligibleOnly);

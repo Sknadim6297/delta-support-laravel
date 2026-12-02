@@ -130,7 +130,8 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
         $this->assertFalse($preview['mutates']);
         $this->assertFalse($preview['credits_wallets']);
         $this->assertFalse($preview['posting_authorized']);
-        $this->assertSame('historical_as_of_legacy_then_authorized_grandfather', $preview['eligibility_basis']);
+        $this->assertSame('historical_as_of_schedule_time_legacy_then_authorized_grandfather', $preview['eligibility_basis']);
+        $this->assertSame('package_income.schedule_time', $preview['eligibility_as_of']);
         $this->assertSame([], $preview['fail_closed_purchase_ids']);
         $this->assertSame('2026-11-14', $preview['first_affected_business_date']);
         $this->assertGreaterThan(0, bccomp($preview['expected_commission_total_if_posted'], '0', 4));
@@ -413,8 +414,8 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
             'terms_snapshot' => [],
         ]);
 
-        // Move ST100016's qualifying purchase to after Nov 14 so current unlock would include them,
-        // but historical as-of Nov 14 must exclude them as recipient/L1.
+        // Activate ST100016 after schedule_time on Nov 20: current live unlock would include them,
+        // but schedule-instant as-of Nov 14 and Nov 20 must exclude them; Nov 21 includes them.
         PackagePurchase::query()
             ->where('member_id', 'ST100016')
             ->where('package_code', 'DST-ROI-002')
@@ -424,18 +425,24 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
             ]);
 
         $preview = app(PremiumPackageIdMismatchRemediation::class)->previewMissedLevelIncome('2026-11-14');
-        $this->assertSame('historical_as_of_legacy_then_authorized_grandfather', $preview['eligibility_basis']);
+        $this->assertSame('historical_as_of_schedule_time_legacy_then_authorized_grandfather', $preview['eligibility_basis']);
         $this->assertSame([], $preview['fail_closed_purchase_ids']);
         $purchase8 = collect($preview['purchases'])->firstWhere('purchase_id', 8);
         $day = collect($purchase8['missed_days'] ?? [])->firstWhere('business_date', '2026-11-14');
         $this->assertNotNull($day);
         $this->assertNotContains('ST100016', collect($day['beneficiaries'])->pluck('member_id')->all());
 
-        $later = app(PremiumPackageIdMismatchRemediation::class)->previewMissedLevelIncome('2026-11-20');
-        $day20 = collect(collect($later['purchases'])->firstWhere('purchase_id', 8)['missed_days'] ?? [])
+        $sameDay = app(PremiumPackageIdMismatchRemediation::class)->previewMissedLevelIncome('2026-11-20');
+        $day20 = collect(collect($sameDay['purchases'])->firstWhere('purchase_id', 8)['missed_days'] ?? [])
             ->firstWhere('business_date', '2026-11-20');
         $this->assertNotNull($day20);
-        $this->assertContains('ST100016', collect($day20['beneficiaries'])->pluck('member_id')->all());
+        $this->assertNotContains('ST100016', collect($day20['beneficiaries'])->pluck('member_id')->all());
+
+        $later = app(PremiumPackageIdMismatchRemediation::class)->previewMissedLevelIncome('2026-11-21');
+        $day21 = collect(collect($later['purchases'])->firstWhere('purchase_id', 8)['missed_days'] ?? [])
+            ->firstWhere('business_date', '2026-11-21');
+        $this->assertNotNull($day21);
+        $this->assertContains('ST100016', collect($day21['beneficiaries'])->pluck('member_id')->all());
         unset($premium);
     }
 
@@ -701,10 +708,11 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
         $this->assertNotNull($l1);
         $purchase = \App\Models\PackagePurchase::query()->findOrFail(8);
         $version = $published->fresh();
+        $sched = app(\App\Services\ReferralLevelEligibility::class)->businessScheduleAsOf('2026-12-01');
         $breakdown = app(\App\Services\LevelIncomeDirectQualification::class)
-            ->breakdownForVersionAsOf('ST100016', $version, '2026-12-01');
+            ->breakdownForVersionAsOf('ST100016', $version, '2026-12-01', $sched);
         $activated = app(\App\Services\LevelIncomeDirectQualification::class)
-            ->isPersonallyActivatedForVersionAsOf('ST100016', $version, '2026-12-01');
+            ->isPersonallyActivatedForVersionAsOf('ST100016', $version, '2026-12-01', $sched);
         $proposed = app(\App\Services\LevelIncomeRuleResolver::class)->unlockedLevelsForPurchase(
             $purchase,
             '2026-12-01',
@@ -712,14 +720,85 @@ class PremiumPackageIdMismatchRemediationTest extends TestCase
             $activated
         );
         $grandfather = app(\App\Services\LevelIncomeUnlockGrandfathering::class);
-        $this->assertSame(8, $grandfather->legacyUnlockAsOf('ST100016', '2026-12-01'));
+        $this->assertSame(8, $grandfather->legacyUnlockAsOf('ST100016', '2026-12-01', $sched));
         $this->assertSame(
-            $grandfather->applyAsOf('ST100016', $version, $proposed, '2026-12-01'),
+            $grandfather->applyAsOf('ST100016', $version, $proposed, '2026-12-01', $sched),
             (int) $l1['unlocked_levels_as_of']
         );
-        // Snapshot 12 capped by as-of legacy 8 raises a low proposed unlock.
-        $this->assertSame(8, $grandfather->applyAsOf('ST100016', $version, 4, '2026-12-01'));
-        $this->assertGreaterThan(4, $grandfather->applyAsOf('ST100016', $version, 4, '2026-12-01'));
+        // Snapshot 12 capped by schedule-instant legacy 8 raises a low proposed unlock.
+        $this->assertSame(8, $grandfather->applyAsOf('ST100016', $version, 4, '2026-12-01', $sched));
+        $this->assertGreaterThan(4, $grandfather->applyAsOf('ST100016', $version, 4, '2026-12-01', $sched));
+        unset($vip, $premium);
+    }
+
+    public function test_post_schedule_activation_is_excluded_from_same_day_recovery(): void
+    {
+        config([
+            'deltasupport.package_income.schedule_time' => '00:10',
+            'deltasupport.package_income.packages.DST-TOUR-003' => [
+                'roi_daily' => '2.5000',
+                'roi_days' => 1000,
+                'commission_pool' => '2.4000',
+                'commission_days' => 400,
+            ],
+        ]);
+        [, $vip, $premium] = $this->seedCatalog();
+        $this->seedMismatchedPurchases($vip, $premium);
+        PackageIncomeActivation::query()->create([
+            'package_code' => 'DST-TOUR-003',
+            'activation_business_date' => '2026-11-14',
+            'activated_at' => now(),
+            'activated_by' => 'test',
+            'confirm_token' => TourPackageIncomeActivation::CONFIRM,
+            'terms_snapshot' => [],
+        ]);
+
+        // Move L2/L3/L4 recipients' first qualifying purchases to after 00:10 on Nov 22
+        // (mirrors production ST100014/ST100012 activating after the scheduled run).
+        foreach (['ST100004', 'ST100001', 'ST100000'] as $memberId) {
+            PackagePurchase::query()
+                ->where('member_id', $memberId)
+                ->where('package_code', 'DST-ROI-002')
+                ->update([
+                    'submitted_at' => '2026-11-22 18:12:30',
+                    'reviewed_at' => '2026-11-22 18:12:30',
+                ]);
+        }
+
+        $preview = app(PremiumPackageIdMismatchRemediation::class)->previewMissedLevelIncome('2026-11-22');
+        $this->assertSame('package_income.schedule_time', $preview['eligibility_as_of']);
+        $purchase8 = collect($preview['purchases'])->firstWhere('purchase_id', 8);
+        $day = collect($purchase8['missed_days'] ?? [])->firstWhere('business_date', '2026-11-22');
+        $this->assertNotNull($day);
+        $recipients = collect($day['beneficiaries'])->pluck('member_id')->all();
+        $this->assertContains('ST100016', $recipients);
+        $this->assertNotContains('ST100004', $recipients);
+        $this->assertNotContains('ST100001', $recipients);
+        $this->assertNotContains('ST100000', $recipients);
+
+        $policy = app(PackageIncomePolicy::class);
+        $recomputed = '0.0000';
+        foreach ($day['beneficiaries'] as $line) {
+            $amount = $policy->levelAmount('2.4000', (int) $line['level'], \App\Services\CommissionPlan::RATE_BY_LEVEL[(int) $line['level']]);
+            $this->assertSame($amount, $line['amount']);
+            $recomputed = bcadd($recomputed, (string) $amount, 4);
+        }
+        $this->assertSame($recomputed, $day['day_total']);
+        $this->assertSame(1, count($day['beneficiaries']));
+
+        // 00:15 IST (= 18:45 UTC prior evening) must stay excluded: naive IST string compare would wrongly include it.
+        PackagePurchase::query()
+            ->where('member_id', 'ST100004')
+            ->where('package_code', 'DST-ROI-002')
+            ->update([
+                'submitted_at' => '2026-11-21 18:45:00',
+                'reviewed_at' => '2026-11-21 18:45:00',
+            ]);
+        $edge = app(PremiumPackageIdMismatchRemediation::class)->previewMissedLevelIncome('2026-11-22');
+        $edgeDay = collect(collect($edge['purchases'])->firstWhere('purchase_id', 8)['missed_days'] ?? [])
+            ->firstWhere('business_date', '2026-11-22');
+        $this->assertNotNull($edgeDay);
+        $this->assertNotContains('ST100004', collect($edgeDay['beneficiaries'])->pluck('member_id')->all());
         unset($vip, $premium);
     }
 

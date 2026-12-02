@@ -350,9 +350,10 @@ class PremiumPackageIdMismatchRemediation
             'pool' => '2.4000',
             'commission_days' => 400,
             'roi_terms_preserved' => ['roi_daily' => '2.5000', 'roi_days' => 1000],
-            'eligibility_basis' => 'historical_as_of_legacy_then_authorized_grandfather',
+            'eligibility_basis' => 'historical_as_of_schedule_time_legacy_then_authorized_grandfather',
+            'eligibility_as_of' => 'package_income.schedule_time',
             'sponsor_chain_basis' => 'registration_time_sponsor_id_with_created_at_ordering',
-            'eligibility_note' => 'Before authorized effective_from: legacy as-of unlock. On/after: authorized bands + as-of qualification metric + grandfather snapshot capped by as-of legacy. Sponsor edges require registration-time sponsor_id with created_at on both sides and sponsor.created_at <= child.created_at <= business-date end; co-existence alone is not accepted. Insufficient evidence blocks that date only and those dates are never posted.',
+            'eligibility_note' => 'Eligibility is reconstructed at financial:daily schedule_time (not end-of-day). Before authorized effective_from: legacy unlock as-of schedule instant. On/after: authorized bands + schedule-instant qualification + grandfather snapshot capped by schedule-instant legacy. Sponsor edges require registration-time sponsor_id with created_at ordering and child registration on/before the schedule instant. Insufficient evidence blocks that date only; blocked dates are never posted.',
             'vip_level_income_enabled' => false,
             'correction_authorized' => $this->correctionAuthorized(),
             'recovery_posting_authorized' => $this->recoveryPostingAuthorized(),
@@ -530,7 +531,8 @@ class PremiumPackageIdMismatchRemediation
                             'posted_lines' => $postedLines,
                             'skipped_existing' => $skippedExisting,
                             'total_credited' => $totalCredited,
-                            'eligibility_basis' => 'historical_as_of_legacy_then_authorized_grandfather',
+                            'eligibility_basis' => 'historical_as_of_schedule_time_legacy_then_authorized_grandfather',
+                            'eligibility_as_of' => 'package_income.schedule_time',
                             'sponsor_chain_basis' => 'registration_time_sponsor_id_with_created_at_ordering',
                             'wallet' => 'working',
                             'vip_level_income_enabled' => false,
@@ -736,7 +738,8 @@ class PremiumPackageIdMismatchRemediation
             'missed_dates' => [],
             'missed_days' => [],
             'expected_commission_total_if_posted' => '0.0000',
-            'eligibility_basis' => 'historical_as_of_legacy_then_authorized_grandfather',
+            'eligibility_basis' => 'historical_as_of_schedule_time_legacy_then_authorized_grandfather',
+            'eligibility_as_of' => 'package_income.schedule_time',
             'sponsor_chain_basis' => 'registration_time_sponsor_id_with_created_at_ordering',
             'fail_closed' => false,
             'blocked_days' => [],
@@ -860,13 +863,13 @@ class PremiumPackageIdMismatchRemediation
             ];
         }
 
-        $asOfEnd = $this->eligibility->businessAsOfEnd($businessDate);
+        $asOf = $this->eligibility->businessScheduleAsOf($businessDate);
         $sourceCreated = $source->created_at;
         // created_at alone is not sponsor proof; it only bounds when the registration-time edge could exist.
-        if ($sourceCreated === null || $sourceCreated->greaterThan($asOfEnd)) {
+        if ($sourceCreated === null || $sourceCreated->greaterThan($asOf)) {
             return [
                 'date_blocked' => true,
-                'reason' => 'Source member registration timestamp missing or after '.$businessDate
+                'reason' => 'Source member registration timestamp missing or after schedule instant on '.$businessDate
                     .'; — registration-time sponsor edge cannot be established.',
                 'lines' => [],
             ];
@@ -938,10 +941,10 @@ class PremiumPackageIdMismatchRemediation
                     'lines' => [],
                 ];
             }
-            if ($childCreated->greaterThan($asOfEnd)) {
+            if ($childCreated->greaterThan($asOf)) {
                 return [
                     'date_blocked' => true,
-                    'reason' => 'Child '.$previous->member_id.' registered after '.$businessDate
+                    'reason' => 'Child '.$previous->member_id.' registered after schedule instant on '.$businessDate
                         .' — edge to '.$cursor.' not historically applicable; date blocked.',
                     'rule_mode' => $mode,
                     'lines' => [],
@@ -962,13 +965,15 @@ class PremiumPackageIdMismatchRemediation
                 $breakdown = $this->qualification->breakdownForVersionAsOf(
                     $sponsor->member_id,
                     $authorized,
-                    $businessDate
+                    $businessDate,
+                    $asOf
                 );
                 $metric = (int) ($breakdown['total_metric'] ?? 0);
                 $activated = $this->qualification->isPersonallyActivatedForVersionAsOf(
                     $sponsor->member_id,
                     $authorized,
-                    $businessDate
+                    $businessDate,
+                    $asOf
                 );
                 $proposed = $this->levelRules->unlockedLevelsForPurchase(
                     $purchase,
@@ -980,7 +985,8 @@ class PremiumPackageIdMismatchRemediation
                     $sponsor->member_id,
                     $authorized,
                     $proposed,
-                    $businessDate
+                    $businessDate,
+                    $asOf
                 );
                 $rate = $this->levelRules->rateForLevelForPurchase($purchase, $businessDate, $level)
                     ?? CommissionPlan::RATE_BY_LEVEL[$level]
@@ -990,7 +996,7 @@ class PremiumPackageIdMismatchRemediation
                 $metric = $this->eligibility->qualifyingDirectCountAsOf(
                     $sponsor->member_id,
                     $businessDate,
-                    $asOfEnd
+                    $asOf
                 );
                 $unlocked = $this->levelRules->legacyLevelsForCount($metric);
                 $rate = CommissionPlan::RATE_BY_LEVEL[$level] ?? null;
@@ -999,8 +1005,8 @@ class PremiumPackageIdMismatchRemediation
 
             $recipientOk = Member::query()
                 ->where('member_id', $sponsor->member_id)
-                ->whereExists(function ($query) use ($asOfEnd): void {
-                    $this->eligibility->qualifyingPurchaseConstraintAsOf($query, $asOfEnd);
+                ->whereExists(function ($query) use ($asOf): void {
+                    $this->eligibility->qualifyingPurchaseConstraintAsOf($query, $asOf);
                 })
                 ->exists();
             $payOk = $this->paymentControls->allowsLevel($sponsor->member_id, $businessDate);

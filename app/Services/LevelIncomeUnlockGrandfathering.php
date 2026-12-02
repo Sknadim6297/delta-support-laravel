@@ -109,20 +109,22 @@ class LevelIncomeUnlockGrandfathering
 
     /**
      * Historical reconstruction of apply(): caps the snapshot floor by legacy unlock as-of $businessDate
-     * instead of live current legacy. Does not change live accrual paths.
+     * (optional explicit instant, e.g. financial:daily schedule_time) instead of live current legacy.
+     * Does not change live accrual paths.
      */
     public function applyAsOf(
         string $memberId,
         LevelIncomeRuleVersion $version,
         int $proposedUnlock,
-        string $businessDate
+        string $businessDate,
+        ?\Carbon\CarbonImmutable $asOfInstant = null
     ): int {
         if (! $this->isEnabled($version)) {
             return max(0, min($proposedUnlock, ReferralLevelEligibility::MAX_LEVELS));
         }
 
         $proposedUnlock = max(0, min($proposedUnlock, ReferralLevelEligibility::MAX_LEVELS));
-        $legacyAsOf = $this->legacyUnlockAsOf($memberId, $businessDate);
+        $legacyAsOf = $this->legacyUnlockAsOf($memberId, $businessDate, $asOfInstant);
         $snapshotLevels = $this->snapshotLevels($version, $memberId);
 
         if ($snapshotLevels === null) {
@@ -134,10 +136,13 @@ class LevelIncomeUnlockGrandfathering
         return max($proposedUnlock, $floor);
     }
 
-    public function legacyUnlockAsOf(string $memberId, string $businessDate): int
-    {
+    public function legacyUnlockAsOf(
+        string $memberId,
+        string $businessDate,
+        ?\Carbon\CarbonImmutable $asOfInstant = null
+    ): int {
         return $this->resolver->legacyLevelsForCount(
-            $this->eligibility()->qualifyingDirectCountAsOf($memberId, $businessDate)
+            $this->eligibility()->qualifyingDirectCountAsOf($memberId, $businessDate, $asOfInstant)
         );
     }
 

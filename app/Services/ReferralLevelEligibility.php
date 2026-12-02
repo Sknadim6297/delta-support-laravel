@@ -196,11 +196,12 @@ class ReferralLevelEligibility
         ?\Carbon\CarbonImmutable $asOfInstant = null
     ): int {
         $asOfEnd = $asOfInstant ?? $this->businessAsOfEnd($asOfDate);
+        $asOfDb = $this->toDatabaseInstant($asOfEnd);
 
         return Member::query()
             ->where('sponsor_id', $memberId)
             ->where('member_id', '!=', $memberId)
-            ->where('created_at', '<=', $asOfEnd)
+            ->where('created_at', '<=', $asOfDb)
             ->whereExists(function ($query) use ($asOfEnd): void {
                 $this->qualifyingPurchaseConstraintAsOf($query, $asOfEnd);
             })
@@ -213,11 +214,12 @@ class ReferralLevelEligibility
         ?\Carbon\CarbonImmutable $asOfInstant = null
     ): int {
         $asOfEnd = $asOfInstant ?? $this->businessAsOfEnd($asOfDate);
+        $asOfDb = $this->toDatabaseInstant($asOfEnd);
 
         return Member::query()
             ->where('sponsor_id', $memberId)
             ->where('member_id', '!=', $memberId)
-            ->where('created_at', '<=', $asOfEnd)
+            ->where('created_at', '<=', $asOfDb)
             ->count();
     }
 
@@ -252,6 +254,33 @@ class ReferralLevelEligibility
         }
 
         return \Carbon\CarbonImmutable::parse($asOfDate, $tz)->endOfDay();
+    }
+
+    /**
+     * Instant matching financial:daily schedule_time on $asOfDate in the business timezone.
+     * Used by historical Premium LI recovery so eligibility matches the scheduler cut, not EOD.
+     */
+    public function businessScheduleAsOf(string $asOfDate): \Carbon\CarbonImmutable
+    {
+        $tz = $this->businessTimezone();
+        $day = \Carbon\CarbonImmutable::parse($asOfDate, $tz)->toDateString();
+        $time = (string) config('deltasupport.package_income.schedule_time', '00:10');
+        if (! preg_match('/^\d{1,2}:\d{2}(:\d{2})?$/', $time)) {
+            $time = '00:10';
+        }
+
+        return \Carbon\CarbonImmutable::parse($day.' '.$time, $tz);
+    }
+
+    /**
+     * Serialize an as-of instant for SQL comparison against app-timezone (UTC) datetime columns.
+     * Business-timezone Carbon wall clocks must not be bound naively — that shifts the cut by the IST offset.
+     */
+    public function toDatabaseInstant(\Carbon\CarbonImmutable|\Carbon\CarbonInterface $instant): string
+    {
+        return \Carbon\CarbonImmutable::instance($instant)
+            ->timezone((string) config('app.timezone', 'UTC'))
+            ->format('Y-m-d H:i:s');
     }
 
     /**
@@ -413,7 +442,7 @@ class ReferralLevelEligibility
             ->where('package_purchases.status', PackagePurchase::APPROVED)
             ->whereRaw(
                 'COALESCE(package_purchases.reviewed_at, package_purchases.submitted_at, package_purchases.created_at) <= ?',
-                [$asOfEnd->toDateTimeString()]
+                [$this->toDatabaseInstant($asOfEnd)]
             )
             ->where(function ($purchase) use ($codes): void {
                 $purchase->whereIn('package_purchases.package_type', self::QUALIFYING_PACKAGE_TYPES);
