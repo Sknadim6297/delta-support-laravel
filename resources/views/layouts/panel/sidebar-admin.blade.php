@@ -154,7 +154,23 @@
             @endif
 
             <li class="pv-nav-section"><span class="pv-nav-section-label">Account</span></li>
-            <x-navigation.panel-group icon="ri-settings-3-line" label="Settings" :open="request()->routeIs('admin.settings.*', 'admin.change-password.*', 'admin.sub-admins.*')">
+            @if ($can('sub_admins.manage') && config('deltasupport.sub_admin_nav_visible', true))
+            <x-navigation.panel-group
+                icon="ri-shield-user-line"
+                label="Sub-Admin Management"
+                :open="request()->routeIs('admin.sub-admins.*')"
+            >
+                <x-navigation.panel-link
+                    :href="route('admin.sub-admins.index')"
+                    :active="request()->routeIs('admin.sub-admins.index', 'admin.sub-admins.show', 'admin.sub-admins.edit', 'admin.sub-admins.permissions', 'admin.sub-admins.password.edit')"
+                >All Sub-Admins</x-navigation.panel-link>
+                <x-navigation.panel-link
+                    :href="route('admin.sub-admins.create')"
+                    :active="request()->routeIs('admin.sub-admins.create')"
+                >Create Sub-Admin</x-navigation.panel-link>
+            </x-navigation.panel-group>
+            @endif
+            <x-navigation.panel-group icon="ri-settings-3-line" label="Settings" :open="request()->routeIs('admin.settings.*', 'admin.change-password.*')">
                 @if ($can('settings'))
                     <x-navigation.panel-link :href="route('admin.settings.general')" :active="request()->routeIs('admin.settings.general')">General Settings</x-navigation.panel-link>
                     <x-navigation.panel-link :href="route('admin.settings.branding')" :active="request()->routeIs('admin.settings.branding')">Branding</x-navigation.panel-link>
@@ -164,9 +180,6 @@
                 @endif
                 <x-navigation.panel-link :href="route('admin.settings.security')" :active="request()->routeIs('admin.settings.security', 'admin.change-password.*')">Security</x-navigation.panel-link>
                 <x-navigation.panel-link :href="route('admin.settings.profile')" :active="request()->routeIs('admin.settings.profile')">Admin Profile</x-navigation.panel-link>
-                @if (config('deltasupport.sub_admin_nav_visible') && $can('sub_admins.manage'))
-                    <x-navigation.panel-link :href="route('admin.sub-admins.index')" :active="request()->routeIs('admin.sub-admins.*')">Sub-Admin Management</x-navigation.panel-link>
-                @endif
             </x-navigation.panel-group>
         </ul>
     </div>
