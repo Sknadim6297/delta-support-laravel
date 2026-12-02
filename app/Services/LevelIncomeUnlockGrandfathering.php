@@ -108,6 +108,40 @@ class LevelIncomeUnlockGrandfathering
     }
 
     /**
+     * Historical reconstruction of apply(): caps the snapshot floor by legacy unlock as-of $businessDate
+     * instead of live current legacy. Does not change live accrual paths.
+     */
+    public function applyAsOf(
+        string $memberId,
+        LevelIncomeRuleVersion $version,
+        int $proposedUnlock,
+        string $businessDate
+    ): int {
+        if (! $this->isEnabled($version)) {
+            return max(0, min($proposedUnlock, ReferralLevelEligibility::MAX_LEVELS));
+        }
+
+        $proposedUnlock = max(0, min($proposedUnlock, ReferralLevelEligibility::MAX_LEVELS));
+        $legacyAsOf = $this->legacyUnlockAsOf($memberId, $businessDate);
+        $snapshotLevels = $this->snapshotLevels($version, $memberId);
+
+        if ($snapshotLevels === null) {
+            return $proposedUnlock;
+        }
+
+        $floor = min($snapshotLevels, $legacyAsOf);
+
+        return max($proposedUnlock, $floor);
+    }
+
+    public function legacyUnlockAsOf(string $memberId, string $businessDate): int
+    {
+        return $this->resolver->legacyLevelsForCount(
+            $this->eligibility()->qualifyingDirectCountAsOf($memberId, $businessDate)
+        );
+    }
+
+    /**
      * Preview protection. Provisional live-legacy floor is allowed only before capture.
      * After capture, members without snapshots match runtime (proposed only).
      *

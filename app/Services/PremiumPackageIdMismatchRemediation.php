@@ -65,6 +65,8 @@ class PremiumPackageIdMismatchRemediation
         private readonly FinancialBusinessDateLock $businessDateLock,
         private readonly FinancialControls $controls,
         private readonly CommissionPlan $commissionPlan,
+        private readonly LevelIncomeDirectQualification $qualification,
+        private readonly LevelIncomeUnlockGrandfathering $grandfathering,
     ) {
     }
 
@@ -321,6 +323,7 @@ class PremiumPackageIdMismatchRemediation
         }
 
         $creditCount = 0;
+        $blockedDates = [];
         foreach ($rows as $row) {
             if (($row['fail_closed'] ?? false) === true) {
                 continue;
@@ -328,7 +331,12 @@ class PremiumPackageIdMismatchRemediation
             foreach ($row['missed_days'] ?? [] as $day) {
                 $creditCount += count($day['beneficiaries'] ?? []);
             }
+            foreach ($row['blocked_dates'] ?? [] as $blockedDate) {
+                $blockedDates[] = (string) $blockedDate;
+            }
         }
+        $blockedDates = array_values(array_unique($blockedDates));
+        sort($blockedDates);
 
         return [
             'mutates' => false,
@@ -338,12 +346,13 @@ class PremiumPackageIdMismatchRemediation
             'expected_commission_total_if_posted' => $failClosed === [] ? $total : '0.0000',
             'expected_credit_lines_if_posted' => $failClosed === [] ? $creditCount : 0,
             'fail_closed_purchase_ids' => $failClosed,
+            'blocked_dates' => $blockedDates,
             'pool' => '2.4000',
             'commission_days' => 400,
             'roi_terms_preserved' => ['roi_daily' => '2.5000', 'roi_days' => 1000],
-            'eligibility_basis' => 'historical_as_of_business_date_legacy_unlock',
-            'sponsor_chain_basis' => 'current_sponsor_id',
-            'eligibility_note' => 'Unlock uses as-of directs under legacy ladder only. Recipient qualification and payment controls are as-of each business date. Current unlock/grandfather is never applied. No sponsor-history table exists — broken/circular chains fail closed.',
+            'eligibility_basis' => 'historical_as_of_legacy_then_authorized_grandfather',
+            'sponsor_chain_basis' => 'registration_time_sponsor_id_with_created_at_ordering',
+            'eligibility_note' => 'Before authorized effective_from: legacy as-of unlock. On/after: authorized bands + as-of qualification metric + grandfather snapshot capped by as-of legacy. Sponsor edges require registration-time sponsor_id with created_at on both sides and sponsor.created_at <= child.created_at <= business-date end; co-existence alone is not accepted. Insufficient evidence blocks that date only and those dates are never posted.',
             'vip_level_income_enabled' => false,
             'correction_authorized' => $this->correctionAuthorized(),
             'recovery_posting_authorized' => $this->recoveryPostingAuthorized(),
@@ -521,8 +530,8 @@ class PremiumPackageIdMismatchRemediation
                             'posted_lines' => $postedLines,
                             'skipped_existing' => $skippedExisting,
                             'total_credited' => $totalCredited,
-                            'eligibility_basis' => 'historical_as_of_business_date_legacy_unlock',
-                            'sponsor_chain_basis' => 'current_sponsor_id',
+                            'eligibility_basis' => 'historical_as_of_legacy_then_authorized_grandfather',
+                            'sponsor_chain_basis' => 'registration_time_sponsor_id_with_created_at_ordering',
                             'wallet' => 'working',
                             'vip_level_income_enabled' => false,
                             'associate_commission' => 'untouched',
@@ -727,9 +736,10 @@ class PremiumPackageIdMismatchRemediation
             'missed_dates' => [],
             'missed_days' => [],
             'expected_commission_total_if_posted' => '0.0000',
-            'eligibility_basis' => 'historical_as_of_business_date_legacy_unlock',
-            'sponsor_chain_basis' => 'current_sponsor_id',
+            'eligibility_basis' => 'historical_as_of_legacy_then_authorized_grandfather',
+            'sponsor_chain_basis' => 'registration_time_sponsor_id_with_created_at_ordering',
             'fail_closed' => false,
+            'blocked_days' => [],
             'tour_posting_authorized' => $this->activation->tourPostingAuthorized(),
         ];
 
@@ -773,19 +783,21 @@ class PremiumPackageIdMismatchRemediation
         }
 
         $missedDays = [];
+        $blockedDays = [];
         $expectedTotal = '0.0000';
         $windowLast = $originalFirst->addDays($days - 1);
         $cursor = $allowedFirst->greaterThan($originalFirst) ? $allowedFirst : $originalFirst;
         while ($cursor->lessThanOrEqualTo($today) && $cursor->lessThanOrEqualTo($windowLast)) {
             $date = $cursor->toDateString();
             $walk = $this->beneficiariesForDate($purchase, $pool, $date);
-            if (($walk['fail_closed'] ?? false) === true) {
-                return array_merge($base, [
-                    'fail_closed' => true,
-                    'reason' => (string) ($walk['reason'] ?? 'Historical upline eligibility cannot be reconstructed.'),
-                    'last_posted_level_date' => $lastPosted,
-                    'first_affected_business_date' => $firstAffected,
-                ]);
+            if (($walk['date_blocked'] ?? false) === true) {
+                $blockedDays[] = [
+                    'business_date' => $date,
+                    'reason' => (string) ($walk['reason'] ?? 'Historical evidence insufficient for this date.'),
+                    'rule_mode' => $walk['rule_mode'] ?? null,
+                ];
+                $cursor = $cursor->addDay();
+                continue;
             }
 
             $lines = [];
@@ -809,6 +821,7 @@ class PremiumPackageIdMismatchRemediation
                 $missedDays[] = [
                     'business_date' => $date,
                     'day_total' => $dayTotal,
+                    'rule_mode' => $walk['rule_mode'] ?? LevelIncomeRuleResolver::MODE_LEGACY,
                     'beneficiaries' => $lines,
                 ];
                 $expectedTotal = bcadd($expectedTotal, $dayTotal, 4);
@@ -822,6 +835,9 @@ class PremiumPackageIdMismatchRemediation
             'missed_day_count' => count($missedDays),
             'missed_dates' => array_column($missedDays, 'business_date'),
             'missed_days' => $missedDays,
+            'blocked_day_count' => count($blockedDays),
+            'blocked_dates' => array_column($blockedDays, 'business_date'),
+            'blocked_days' => $blockedDays,
             'expected_commission_total_if_posted' => $expectedTotal,
             'fail_closed' => false,
         ]);
@@ -829,35 +845,60 @@ class PremiumPackageIdMismatchRemediation
 
     /**
      * Historical beneficiaries for one business date.
-     * Legacy unlock ladder + as-of directs/recipient qualification. Never uses current unlock/grandfather.
+     * Legacy before authorized effective_from; authorized bands + as-of metric + grandfather as-of thereafter.
      *
-     * @return array{fail_closed: bool, reason?: string, lines: list<array<string, mixed>>}
+     * @return array{date_blocked: bool, reason?: string, rule_mode?: string, lines: list<array<string, mixed>>}
      */
     private function beneficiariesForDate(PackagePurchase $purchase, string $pool, string $businessDate): array
     {
         $source = Member::query()->where('member_id', $purchase->member_id)->first();
         if ($source === null) {
             return [
-                'fail_closed' => true,
+                'date_blocked' => true,
                 'reason' => 'Source member missing on '.$businessDate.'.',
                 'lines' => [],
             ];
         }
 
-        $context = $this->levelRules->postingContextFor($purchase, $businessDate);
-        if (($context['mode'] ?? null) === LevelIncomeRuleResolver::MODE_AUTHORIZED) {
+        $asOfEnd = $this->eligibility->businessAsOfEnd($businessDate);
+        $sourceCreated = $source->created_at;
+        // created_at alone is not sponsor proof; it only bounds when the registration-time edge could exist.
+        if ($sourceCreated === null || $sourceCreated->greaterThan($asOfEnd)) {
             return [
-                'fail_closed' => true,
-                'reason' => 'Authorized/grandfather unlock applies on '.$businessDate
-                    .'; and cannot be reconstructed historically for recovery. Fail closed.',
+                'date_blocked' => true,
+                'reason' => 'Source member registration timestamp missing or after '.$businessDate
+                    .'; — registration-time sponsor edge cannot be established.',
                 'lines' => [],
             ];
         }
 
-        $asOfEnd = $this->eligibility->businessAsOfEnd($businessDate);
+        $context = $this->levelRules->postingContextFor($purchase, $businessDate);
+        $mode = (string) ($context['mode'] ?? LevelIncomeRuleResolver::MODE_LEGACY);
+        $authorized = $context['version'] ?? null;
+
+        if ($mode === LevelIncomeRuleResolver::MODE_AUTHORIZED) {
+            if ($authorized === null || $authorized->bands->isEmpty()) {
+                return [
+                    'date_blocked' => true,
+                    'reason' => 'Authorized unlock version/bands missing for '.$businessDate.'.',
+                    'rule_mode' => $mode,
+                    'lines' => [],
+                ];
+            }
+            if ($this->grandfathering->isEnabled($authorized) && ! $this->grandfathering->hasCapture($authorized)) {
+                return [
+                    'date_blocked' => true,
+                    'reason' => 'Grandfather baseline not captured for authorized version on '.$businessDate.'.',
+                    'rule_mode' => $mode,
+                    'lines' => [],
+                ];
+            }
+        }
+
         $lines = [];
         $cursor = $source->sponsor_id;
         $seen = [$source->member_id => true];
+        $previous = $source;
 
         for ($level = 1; $level <= ReferralLevelEligibility::MAX_LEVELS; $level++) {
             if (! filled($cursor)) {
@@ -865,8 +906,9 @@ class PremiumPackageIdMismatchRemediation
             }
             if (isset($seen[$cursor])) {
                 return [
-                    'fail_closed' => true,
+                    'date_blocked' => true,
                     'reason' => 'Circular sponsor chain detected at '.$cursor.' on '.$businessDate.'.',
+                    'rule_mode' => $mode,
                     'lines' => [],
                 ];
             }
@@ -877,19 +919,83 @@ class PremiumPackageIdMismatchRemediation
             $sponsor = Member::query()->where('member_id', $cursor)->first();
             if ($sponsor === null) {
                 return [
-                    'fail_closed' => true,
-                    'reason' => 'Broken sponsor chain at '.$cursor.' on '.$businessDate
-                        .'; (current sponsor_id has no member row).',
+                    'date_blocked' => true,
+                    'reason' => 'Broken sponsor chain at '.$cursor.' on '.$businessDate.'.',
+                    'rule_mode' => $mode,
+                    'lines' => [],
+                ];
+            }
+            $childCreated = $previous->created_at;
+            $sponsorCreated = $sponsor->created_at;
+            // Reliable edge evidence: registration-time sponsor_id + both timestamps + sponsor registered
+            // at/before the child. Co-existence by business date alone is intentionally insufficient.
+            if ($childCreated === null || $sponsorCreated === null) {
+                return [
+                    'date_blocked' => true,
+                    'reason' => 'Missing registration timestamp on edge '.$previous->member_id
+                        .' → '.$cursor.' — historical sponsor relationship cannot be verified; date blocked.',
+                    'rule_mode' => $mode,
+                    'lines' => [],
+                ];
+            }
+            if ($childCreated->greaterThan($asOfEnd)) {
+                return [
+                    'date_blocked' => true,
+                    'reason' => 'Child '.$previous->member_id.' registered after '.$businessDate
+                        .' — edge to '.$cursor.' not historically applicable; date blocked.',
+                    'rule_mode' => $mode,
+                    'lines' => [],
+                ];
+            }
+            if ($sponsorCreated->greaterThan($childCreated)) {
+                return [
+                    'date_blocked' => true,
+                    'reason' => 'Anachronistic sponsor edge '.$previous->member_id.' → '.$cursor
+                        .': sponsor registered after child — not reliable historical evidence; date blocked.',
+                    'rule_mode' => $mode,
                     'lines' => [],
                 ];
             }
 
-            $directsAsOf = $this->eligibility->qualifyingDirectCountAsOf(
-                $sponsor->member_id,
-                $businessDate,
-                $asOfEnd
-            );
-            $unlocked = $this->levelRules->legacyLevelsForCount($directsAsOf);
+            if ($mode === LevelIncomeRuleResolver::MODE_AUTHORIZED) {
+                $authorized->loadMissing('bands');
+                $breakdown = $this->qualification->breakdownForVersionAsOf(
+                    $sponsor->member_id,
+                    $authorized,
+                    $businessDate
+                );
+                $metric = (int) ($breakdown['total_metric'] ?? 0);
+                $activated = $this->qualification->isPersonallyActivatedForVersionAsOf(
+                    $sponsor->member_id,
+                    $authorized,
+                    $businessDate
+                );
+                $proposed = $this->levelRules->unlockedLevelsForPurchase(
+                    $purchase,
+                    $businessDate,
+                    $metric,
+                    $activated
+                );
+                $unlocked = $this->grandfathering->applyAsOf(
+                    $sponsor->member_id,
+                    $authorized,
+                    $proposed,
+                    $businessDate
+                );
+                $rate = $this->levelRules->rateForLevelForPurchase($purchase, $businessDate, $level)
+                    ?? CommissionPlan::RATE_BY_LEVEL[$level]
+                    ?? null;
+                $metricLabel = 'qualification_metric_as_of';
+            } else {
+                $metric = $this->eligibility->qualifyingDirectCountAsOf(
+                    $sponsor->member_id,
+                    $businessDate,
+                    $asOfEnd
+                );
+                $unlocked = $this->levelRules->legacyLevelsForCount($metric);
+                $rate = CommissionPlan::RATE_BY_LEVEL[$level] ?? null;
+                $metricLabel = 'qualifying_directs_as_of';
+            }
 
             $recipientOk = Member::query()
                 ->where('member_id', $sponsor->member_id)
@@ -911,8 +1017,6 @@ class PremiumPackageIdMismatchRemediation
             }
 
             if ($exclude === []) {
-                // Legacy recovery rates: hard-coded chart only (no authorized rate version).
-                $rate = CommissionPlan::RATE_BY_LEVEL[$level] ?? null;
                 $amount = $rate !== null ? $this->policy->levelAmount($pool, $level, $rate) : null;
                 if ($amount !== null && bccomp($amount, '0', 4) === 1) {
                     $lines[] = [
@@ -921,16 +1025,22 @@ class PremiumPackageIdMismatchRemediation
                         'rate' => (string) $rate,
                         'amount' => $amount,
                         'unlocked_levels_as_of' => $unlocked,
-                        'qualifying_directs_as_of' => $directsAsOf,
+                        $metricLabel => $metric,
+                        'rule_mode' => $mode,
                         'exclude_reasons' => [],
                     ];
                 }
             }
 
+            $previous = $sponsor;
             $cursor = $sponsor->sponsor_id;
         }
 
-        return ['fail_closed' => false, 'lines' => $lines];
+        return [
+            'date_blocked' => false,
+            'rule_mode' => $mode,
+            'lines' => $lines,
+        ];
     }
 
     /**

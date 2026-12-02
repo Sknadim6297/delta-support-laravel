@@ -186,6 +186,54 @@ class LevelIncomeDirectQualification
         ];
     }
 
+    /**
+     * Historical reconstruction of breakdownForVersion as-of end of $businessDate.
+     * Used by Premium missed-LI recovery only — does not change live accrual.
+     *
+     * @return array<string, mixed>
+     */
+    public function breakdownForVersionAsOf(
+        string $memberId,
+        LevelIncomeRuleVersion $version,
+        string $businessDate
+    ): array {
+        $asOfEnd = $this->eligibility()->businessAsOfEnd($businessDate);
+        $basis = $this->normalizeBasis($version->direct_qualification_basis ?? null);
+        $tourOnly = (bool) ($version->tour_only_qualifies_for_unlock ?? false);
+
+        if ($basis === self::BASIS_COMBINED_JOINING_AND_PURCHASE) {
+            return $this->combinedBreakdownAsOf($memberId, $version, $tourOnly, $asOfEnd);
+        }
+
+        $metric = match ($basis) {
+            self::BASIS_REGISTERED_DIRECTS => $this->eligibility()->directCountAsOf($memberId, $businessDate, $asOfEnd),
+            self::BASIS_APPROVED_PACKAGE_DIRECTS => $this->uniqueDirectsWithApprovedPackagesAsOf($memberId, $tourOnly, false, $asOfEnd),
+            self::BASIS_APPROVED_PACKAGE_PURCHASE_COUNT => $this->approvedPurchaseCountByDirectsAsOf($memberId, $tourOnly, false, $asOfEnd),
+            default => $this->uniqueDirectsWithApprovedPackagesAsOf($memberId, $tourOnly, true, $asOfEnd),
+        };
+
+        return [
+            'mode' => 'single_basis',
+            'basis' => $basis,
+            'as_of' => $businessDate,
+            'tour_only_qualifies_for_unlock' => $tourOnly,
+            'joining_enabled' => $basis === self::BASIS_REGISTERED_DIRECTS,
+            'purchase_enabled' => $basis !== self::BASIS_REGISTERED_DIRECTS,
+            'joining_raw' => $basis === self::BASIS_REGISTERED_DIRECTS ? $metric : 0,
+            'purchase_raw' => $basis === self::BASIS_REGISTERED_DIRECTS ? 0 : $metric,
+            'joining_weighted' => $basis === self::BASIS_REGISTERED_DIRECTS ? $metric : 0,
+            'purchase_weighted' => $basis === self::BASIS_REGISTERED_DIRECTS ? 0 : $metric,
+            'overlapping_directs' => 0,
+            'double_credit_policy' => null,
+            'purchase_scope' => $basis === self::BASIS_REGISTERED_DIRECTS ? null : $basis,
+            'repeat_purchase_mode' => $basis === self::BASIS_APPROVED_PACKAGE_PURCHASE_COUNT
+                ? self::REPEAT_EACH_PURCHASE
+                : self::REPEAT_UNIQUE_DIRECTS,
+            'total_metric' => $metric,
+            'formula_note' => 'As-of single qualification basis for historical recovery reconstruction.',
+        ];
+    }
+
     public function isPersonallyActivatedForVersion(string $memberId, ?LevelIncomeRuleVersion $version): bool
     {
         if ($version === null) {
@@ -204,6 +252,26 @@ class LevelIncomeDirectQualification
             ->where('member_id', $memberId)
             ->whereExists(function ($query) use ($tourOnly, $incomeEligibleOnly): void {
                 $this->approvedPurchaseExistsConstraint($query, $tourOnly, $incomeEligibleOnly);
+            })
+            ->exists();
+    }
+
+    public function isPersonallyActivatedForVersionAsOf(
+        string $memberId,
+        LevelIncomeRuleVersion $version,
+        string $businessDate
+    ): bool {
+        $asOfEnd = $this->eligibility()->businessAsOfEnd($businessDate);
+        $basis = $this->normalizeBasis($version->direct_qualification_basis ?? null);
+        $tourOnly = (bool) ($version->tour_only_qualifies_for_unlock ?? false);
+        $scope = $this->normalizePurchaseScope($version->combined_purchase_scope ?? null);
+        $incomeEligibleOnly = $basis === self::BASIS_INCOME_ELIGIBLE_DIRECTS
+            || ($basis === self::BASIS_COMBINED_JOINING_AND_PURCHASE && $scope === self::BASIS_INCOME_ELIGIBLE_DIRECTS);
+
+        return Member::query()
+            ->where('member_id', $memberId)
+            ->whereExists(function ($query) use ($tourOnly, $incomeEligibleOnly, $asOfEnd): void {
+                $this->approvedPurchaseExistsConstraintAsOf($query, $tourOnly, $incomeEligibleOnly, $asOfEnd);
             })
             ->exists();
     }
@@ -608,6 +676,197 @@ class LevelIncomeDirectQualification
                 $this->approvedPurchaseExistsConstraint($query, $includeTourOnly, $incomeEligibleOnly);
             })
             ->count();
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function combinedBreakdownAsOf(
+        string $memberId,
+        LevelIncomeRuleVersion $version,
+        bool $tourOnly,
+        \Carbon\CarbonImmutable $asOfEnd
+    ): array {
+        $joiningEnabled = (bool) ($version->combined_joining_enabled ?? false);
+        $purchaseEnabled = (bool) ($version->combined_purchase_enabled ?? false);
+        $scope = $this->normalizePurchaseScope($version->combined_purchase_scope ?? null);
+        $repeat = $this->normalizeRepeatMode($version->combined_repeat_purchase_mode ?? null);
+        $policy = $this->normalizeDoubleCreditPolicy($version->combined_double_credit_policy ?? null);
+        $joinUnit = max(0, (int) ($version->combined_joining_unit_value ?? 1));
+        $purchaseUnit = max(0, (int) ($version->combined_purchase_unit_value ?? 1));
+
+        $registered = $this->eligibility()->directCountAsOf($memberId, $asOfEnd->toDateString(), $asOfEnd);
+        $personalPurchaseRows = $this->personalApprovedPurchaseCountAsOf($memberId, $tourOnly, false, $asOfEnd);
+        $personalIncomeEligibleRows = $this->personalApprovedPurchaseCountAsOf($memberId, $tourOnly, true, $asOfEnd);
+
+        if ($scope === self::BASIS_PERSONAL_APPROVED_PURCHASES) {
+            $purchaseRows = $personalPurchaseRows;
+            $purchasingUnique = $purchaseRows > 0 ? 1 : 0;
+        } else {
+            $purchasingUnique = $this->uniqueDirectsWithApprovedPackagesAsOf(
+                $memberId,
+                $tourOnly,
+                $scope === self::BASIS_INCOME_ELIGIBLE_DIRECTS,
+                $asOfEnd
+            );
+            $purchaseRows = $this->approvedPurchaseCountByDirectsAsOf(
+                $memberId,
+                $tourOnly,
+                $scope === self::BASIS_INCOME_ELIGIBLE_DIRECTS,
+                $asOfEnd
+            );
+        }
+
+        $purchaseRaw = 0;
+        if ($purchaseEnabled) {
+            if ($scope === self::BASIS_PERSONAL_APPROVED_PURCHASES) {
+                $purchaseRaw = $repeat === self::REPEAT_EACH_PURCHASE ? $purchaseRows : $purchasingUnique;
+            } elseif ($scope === self::BASIS_APPROVED_PACKAGE_PURCHASE_COUNT || $repeat === self::REPEAT_EACH_PURCHASE) {
+                $purchaseRaw = $purchaseRows;
+            } else {
+                $purchaseRaw = $purchasingUnique;
+            }
+        }
+
+        $joiningRaw = $joiningEnabled ? $registered : 0;
+        $overlapping = ($joiningEnabled && $purchaseEnabled && $scope !== self::BASIS_PERSONAL_APPROVED_PURCHASES)
+            ? $purchasingUnique
+            : 0;
+
+        $joiningForPolicy = $joiningRaw;
+        if (
+            $policy === self::DOUBLE_PREVENT_OVERLAP
+            && $joiningEnabled
+            && $purchaseEnabled
+            && $scope !== self::BASIS_PERSONAL_APPROVED_PURCHASES
+        ) {
+            $joiningForPolicy = max(0, $registered - $purchasingUnique);
+        }
+
+        $joiningWeighted = $joiningEnabled ? ($joiningForPolicy * $joinUnit) : 0;
+        $purchaseWeighted = $purchaseEnabled ? ($purchaseRaw * $purchaseUnit) : 0;
+
+        $total = match ($policy) {
+            self::DOUBLE_MAX_ONLY => max($joiningWeighted, $purchaseWeighted),
+            self::DOUBLE_ALLOW_SUM => $joiningWeighted + $purchaseWeighted,
+            default => $joiningWeighted + $purchaseWeighted,
+        };
+
+        if (! $joiningEnabled && ! $purchaseEnabled) {
+            $total = 0;
+        }
+
+        return [
+            'mode' => 'combined',
+            'basis' => self::BASIS_COMBINED_JOINING_AND_PURCHASE,
+            'as_of' => $asOfEnd->toDateString(),
+            'tour_only_qualifies_for_unlock' => $tourOnly,
+            'joining_enabled' => $joiningEnabled,
+            'purchase_enabled' => $purchaseEnabled,
+            'joining_raw' => $joiningRaw,
+            'purchase_raw' => $purchaseRaw,
+            'joining_weighted' => $joiningWeighted,
+            'purchase_weighted' => $purchaseWeighted,
+            'overlapping_directs' => $overlapping,
+            'joining_unit_value' => $joinUnit,
+            'purchase_unit_value' => $purchaseUnit,
+            'double_credit_policy' => $policy,
+            'purchase_scope' => $scope,
+            'repeat_purchase_mode' => $repeat,
+            'registered_direct_count' => $registered,
+            'purchasing_unique_direct_count' => $purchasingUnique,
+            'approved_purchase_row_count' => $purchaseRows,
+            'personal_approved_purchase_count' => $personalPurchaseRows,
+            'personal_income_eligible_purchase_count' => $personalIncomeEligibleRows,
+            'total_metric' => $total,
+            'formula_note' => 'As-of combined joining+purchase metric for historical recovery.',
+            'requires_business_approval' => true,
+        ];
+    }
+
+    private function uniqueDirectsWithApprovedPackagesAsOf(
+        string $memberId,
+        bool $includeTourOnly,
+        bool $incomeEligibleOnly,
+        \Carbon\CarbonImmutable $asOfEnd
+    ): int {
+        return Member::query()
+            ->where('sponsor_id', $memberId)
+            ->where('member_id', '!=', $memberId)
+            ->where('created_at', '<=', $asOfEnd)
+            ->whereExists(function ($query) use ($includeTourOnly, $incomeEligibleOnly, $asOfEnd): void {
+                $this->approvedPurchaseExistsConstraintAsOf($query, $includeTourOnly, $incomeEligibleOnly, $asOfEnd);
+            })
+            ->count();
+    }
+
+    private function approvedPurchaseCountByDirectsAsOf(
+        string $memberId,
+        bool $includeTourOnly,
+        bool $incomeEligibleOnly,
+        \Carbon\CarbonImmutable $asOfEnd
+    ): int {
+        $directIds = Member::query()
+            ->where('sponsor_id', $memberId)
+            ->where('member_id', '!=', $memberId)
+            ->where('created_at', '<=', $asOfEnd)
+            ->pluck('member_id')
+            ->all();
+        if ($directIds === []) {
+            return 0;
+        }
+
+        $query = PackagePurchase::query()
+            ->whereIn('member_id', $directIds)
+            ->where('status', PackagePurchase::APPROVED)
+            ->whereNotNull('reviewed_at')
+            ->whereRaw(
+                'COALESCE(package_purchases.reviewed_at, package_purchases.submitted_at, package_purchases.created_at) <= ?',
+                [$asOfEnd->toDateTimeString()]
+            );
+
+        $this->applyPackageTypeFilter($query, $includeTourOnly, $incomeEligibleOnly);
+
+        return (int) $query->count();
+    }
+
+    private function personalApprovedPurchaseCountAsOf(
+        string $memberId,
+        bool $includeTourOnly,
+        bool $incomeEligibleOnly,
+        \Carbon\CarbonImmutable $asOfEnd
+    ): int {
+        $query = PackagePurchase::query()
+            ->where('member_id', $memberId)
+            ->where('status', PackagePurchase::APPROVED)
+            ->whereNotNull('reviewed_at')
+            ->whereRaw(
+                'COALESCE(package_purchases.reviewed_at, package_purchases.submitted_at, package_purchases.created_at) <= ?',
+                [$asOfEnd->toDateTimeString()]
+            );
+
+        $this->applyPackageTypeFilter($query, $includeTourOnly, $incomeEligibleOnly);
+
+        return (int) $query->count();
+    }
+
+    private function approvedPurchaseExistsConstraintAsOf(
+        $query,
+        bool $includeTourOnly,
+        bool $incomeEligibleOnly,
+        \Carbon\CarbonImmutable $asOfEnd
+    ): void {
+        $query->selectRaw('1')
+            ->from('package_purchases')
+            ->whereColumn('package_purchases.member_id', 'members.member_id')
+            ->where('package_purchases.status', PackagePurchase::APPROVED)
+            ->whereNotNull('package_purchases.reviewed_at')
+            ->whereRaw(
+                'COALESCE(package_purchases.reviewed_at, package_purchases.submitted_at, package_purchases.created_at) <= ?',
+                [$asOfEnd->toDateTimeString()]
+            );
+
+        $this->applyPackageTypeFilter($query, $includeTourOnly, $incomeEligibleOnly);
     }
 
     private function uniqueDirectsWithTourOnly(string $memberId): int
