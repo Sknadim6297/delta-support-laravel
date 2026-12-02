@@ -296,8 +296,17 @@ class MemberController extends Controller
                 'salaryWallet' => (float) ($member->salary_wallet_amount ?? 0),
                 'activationWallet' => (float) $member->activation_wallet_amount,
                 'roiIncome' => (float) bcadd(
-                    (string) RoiTransaction::where('member_id', $member->member_id)->sum('income_amount'),
-                    (string) PackageRoiAccrual::where('member_id', $member->member_id)->sum('amount'),
+                    bcadd(
+                        (string) RoiTransaction::where('member_id', $member->member_id)->sum('income_amount'),
+                        (string) PackageRoiAccrual::where('member_id', $member->member_id)->sum('amount'),
+                        4
+                    ),
+                    \Illuminate\Support\Facades\Schema::hasTable('package_roi_day_adjustments')
+                        ? (string) (\App\Models\PackageRoiDayAdjustment::query()
+                            ->where('member_id', $member->member_id)
+                            ->where('status', 'accrued')
+                            ->sum('adjustment_amount') ?? '0')
+                        : '0',
                     4
                 ),
                 'levelIncome' => (float) bcadd(

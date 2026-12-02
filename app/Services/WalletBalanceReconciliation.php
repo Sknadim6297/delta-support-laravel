@@ -9,6 +9,7 @@ use App\Models\Member;
 use App\Models\MemberTransfer;
 use App\Models\PackageLevelAccrual;
 use App\Models\PackageRoiAccrual;
+use App\Models\PackageRoiDayAdjustment;
 use App\Models\RoiTransaction;
 use App\Models\WalletLedgerEntry;
 use App\Support\WalletLedgerDirection;
@@ -51,6 +52,19 @@ class WalletBalanceReconciliation
             4
         );
         $workingCredits = bcadd($workingCredits, bcadd($legacyCanonical, $packageCanonical, 4), 4);
+        if (Schema::hasTable('package_roi_day_adjustments')) {
+            $workingCredits = bcadd($workingCredits, $this->money(
+                PackageRoiDayAdjustment::query()
+                    ->where('member_id', $member->member_id)
+                    ->where('status', 'accrued')
+                    ->where(function ($query): void {
+                        $query->where('credited_wallet', 'working')
+                            ->orWhere('credited_wallet', SpendableWallet::WALLET)
+                            ->orWhereNull('credited_wallet');
+                    })
+                    ->sum('adjustment_amount')
+            ), 4);
+        }
         if (Schema::hasTable('wallet_consolidations')) {
             $workingCredits = bcadd($workingCredits, $this->money(
                 WalletConsolidation::query()->where('member_id', $member->member_id)->sum('roi_before')

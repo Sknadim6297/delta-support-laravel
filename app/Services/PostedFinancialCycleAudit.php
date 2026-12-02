@@ -138,8 +138,26 @@ class PostedFinancialCycleAudit
         $ledgerLevelByWallet = $this->sumByWallet($ledgerLevelRows);
         $ledgerLevelAmount = $this->sumCollectionAmounts($ledgerLevelRows);
 
+        $roiAdjustments = collect();
+        $roiAdjustmentMissingLedger = [];
+        if (Schema::hasTable('package_roi_day_adjustments')) {
+            $roiAdjustments = DB::table('package_roi_day_adjustments')
+                ->whereDate('business_date', $date)
+                ->get(['id', 'reference', 'adjustment_amount', 'status', 'member_id', 'package_purchase_id']);
+            $roiAdjustmentMissingLedger = $roiAdjustments
+                ->where('status', 'accrued')
+                ->filter(fn ($row): bool => ! DB::table('wallet_ledger_entries')->where('reference', $row->reference)->exists())
+                ->values()
+                ->all();
+        }
+        $roiAdjustmentAmount = '0.0000';
+        foreach ($roiAdjustments as $adjustment) {
+            $roiAdjustmentAmount = bcadd($roiAdjustmentAmount, (string) $adjustment->adjustment_amount, 4);
+        }
+
         $memberIds = $roiRows->pluck('member_id')
             ->merge($levelRows->pluck('member_id'))
+            ->merge($roiAdjustments->pluck('member_id'))
             ->unique()
             ->values()
             ->all();
@@ -166,11 +184,15 @@ class PostedFinancialCycleAudit
                 'accrued' => $roiRows->where('status', 'accrued')->count(),
                 'calculated' => $roiRows->where('status', 'calculated')->count(),
                 'amount' => $this->sumAmounts($roiRows),
+                'adjustment_rows' => $roiAdjustments->count(),
+                'adjustment_amount' => $roiAdjustmentAmount,
+                'effective_amount' => bcadd($this->sumAmounts($roiRows), $roiAdjustmentAmount, 4),
                 'ledger_rows' => $ledgerRoiRows->count(),
                 'ledger_amount' => $ledgerRoiAmount,
                 'ledger_by_wallet' => $ledgerRoiByWallet,
                 'credited_wallet_breakdown' => $this->creditedWalletBreakdown($roiRows),
                 'missing_ledger' => count($roiMissingLedger),
+                'missing_adjustment_ledger' => count($roiAdjustmentMissingLedger),
                 'duplicate_keys' => $dupRoi->count(),
             ],
             'commissions' => [
@@ -190,6 +212,7 @@ class PostedFinancialCycleAudit
             // Backward-compatible alias: only genuine residuals fail the day.
             'wallet_variances' => $unexplained,
             'ok' => $roiMissingLedger === []
+                && $roiAdjustmentMissingLedger === []
                 && $levelMissingLedger === []
                 && $dupRoi->isEmpty()
                 && $dupLevel->isEmpty()

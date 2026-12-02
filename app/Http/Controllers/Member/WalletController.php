@@ -25,14 +25,24 @@ class WalletController extends Controller
         PackageIncomeActivationGate $activation,
     ): View {
         $member = $this->member($request);
+        $roiAdjustmentCount = \Illuminate\Support\Facades\Schema::hasTable('package_roi_day_adjustments')
+            ? \App\Models\PackageRoiDayAdjustment::query()->where('member_id', $member->member_id)->count()
+            : 0;
         $roiCount = RoiTransaction::query()->where('member_id', $member->member_id)->count()
-            + PackageRoiAccrual::query()->where('member_id', $member->member_id)->count();
+            + PackageRoiAccrual::query()->where('member_id', $member->member_id)->count()
+            + $roiAdjustmentCount;
         $levelCount = LevelCommissionTransaction::query()->where('member_id', $member->member_id)->count()
             + PackageLevelAccrual::query()->where('member_id', $member->member_id)->count();
         $accruedRoi = PackageRoiAccrual::query()
             ->where('member_id', $member->member_id)
             ->where('status', 'accrued')
-            ->count();
+            ->count()
+            + (\Illuminate\Support\Facades\Schema::hasTable('package_roi_day_adjustments')
+                ? \App\Models\PackageRoiDayAdjustment::query()
+                    ->where('member_id', $member->member_id)
+                    ->where('status', 'accrued')
+                    ->count()
+                : 0);
         $accruedLevel = PackageLevelAccrual::query()
             ->where('member_id', $member->member_id)
             ->where('status', 'accrued')

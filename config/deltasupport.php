@@ -229,6 +229,15 @@ return [
             FILTER_VALIDATE_BOOLEAN
         ),
         /*
+        | One-time Dec 2 difference credit (0.8333) for purchases 8/12/25 so that day's
+        | effective ROI totals 3.3333 without rewriting the original 2.5000 accrual/ledger.
+        | Keep false until written approval after read-only production preview.
+        */
+        'premium_1000_roi_dec2_difference_authorized' => filter_var(
+            env('DELTASUPPORT_PREMIUM_1000_ROI_DEC2_DIFFERENCE_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        /*
         | Client-confirmed ROI wait for FUTURE purchases under chart plans only.
         | Example: approved 1 Dec → first eligible ROI 10 Dec (approval + 9 days).
         | Does not change package_income.wait_days (legacy 10) used by historical
