@@ -22,6 +22,8 @@ class PackageRoiEntitlementCorrection extends Model
         'idempotency_key',
         'actor',
         'reason',
+        'effective_from',
+        'preserve_uncapped',
     ];
 
     protected $casts = [
@@ -31,6 +33,8 @@ class PackageRoiEntitlementCorrection extends Model
         'final_day_amount' => 'decimal:4',
         'display_daily' => 'decimal:4',
         'display_monthly' => 'decimal:4',
+        'effective_from' => 'date',
+        'preserve_uncapped' => 'boolean',
     ];
 
     public function purchase(): BelongsTo

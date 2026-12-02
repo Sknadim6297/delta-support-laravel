@@ -219,6 +219,16 @@ return [
             FILTER_VALIDATE_BOOLEAN
         ),
         /*
+        | Prospective daily ROI overlay for three historical 1000 USDT Premium purchases
+        | (IDs 8, 12, 25): 2.5000 through 2026-12-02, 3.3333 from 2026-12-03.
+        | Does not rewrite terms, convert package codes, post wallets, or backfill.
+        | Keep false until written approval after read-only production preview.
+        */
+        'premium_1000_roi_prospective_correction_authorized' => filter_var(
+            env('DELTASUPPORT_PREMIUM_1000_ROI_PROSPECTIVE_CORRECTION_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        /*
         | Client-confirmed ROI wait for FUTURE purchases under chart plans only.
         | Example: approved 1 Dec → first eligible ROI 10 Dec (approval + 9 days).
         | Does not change package_income.wait_days (legacy 10) used by historical

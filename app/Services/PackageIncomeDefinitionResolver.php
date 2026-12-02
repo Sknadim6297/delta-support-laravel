@@ -105,9 +105,10 @@ class PackageIncomeDefinitionResolver
      * fallback for approved purchases that lack a snapshot or linked plan version,
      * except for codes that still resolve from immutable legacy config.
      *
+     * @param  string|null  $businessDate  YYYY-MM-DD accrual date for effective-dated overlays
      * @return array{roi_daily: string, roi_days: int, commission_pool: ?string, commission_days: ?int, source: string, package_plan_version_id: ?int}|null
      */
-    public function forPurchase(PackagePurchase $purchase): ?array
+    public function forPurchase(PackagePurchase $purchase, ?string $businessDate = null): ?array
     {
         $definition = null;
         $emptyTermLock = false;
@@ -147,7 +148,7 @@ class PackageIncomeDefinitionResolver
         }
 
         // Audited ROI overlays may restore entitlement when term ROI fields were null.
-        $definition = $this->applyRoiEntitlementCorrection($purchase, $definition);
+        $definition = $this->applyRoiEntitlementCorrection($purchase, $definition, $businessDate);
         if ($definition === null) {
             return null;
         }
@@ -157,11 +158,12 @@ class PackageIncomeDefinitionResolver
 
     /**
      * Overlay audited ROI entitlement corrections without rewriting term rows.
+     * Effective-dated rows apply only on/after effective_from (business date, else today IST).
      *
      * @param  array<string, mixed>|null  $definition
      * @return array<string, mixed>|null
      */
-    private function applyRoiEntitlementCorrection(PackagePurchase $purchase, ?array $definition): ?array
+    private function applyRoiEntitlementCorrection(PackagePurchase $purchase, ?array $definition, ?string $businessDate = null): ?array
     {
         if (! Schema::hasTable('package_roi_entitlement_corrections')) {
             return $definition;
@@ -174,6 +176,19 @@ class PackageIncomeDefinitionResolver
             return $definition;
         }
 
+        if ($correction->effective_from !== null) {
+            $from = \Carbon\CarbonImmutable::parse($correction->effective_from->toDateString())->toDateString();
+            $asOf = $businessDate;
+            if ($asOf === null || ! preg_match('/^\d{4}-\d{2}-\d{2}$/', $asOf)) {
+                $asOf = \Carbon\CarbonImmutable::now(
+                    (string) config('deltasupport.package_income.timezone', 'Asia/Kolkata')
+                )->toDateString();
+            }
+            if ($asOf < $from) {
+                return $definition;
+            }
+        }
+
         $definition ??= [
             'commission_pool' => null,
             'commission_days' => null,
@@ -182,8 +197,14 @@ class PackageIncomeDefinitionResolver
 
         $definition['roi_daily'] = bcadd((string) $correction->roi_daily, '0', 4);
         $definition['roi_days'] = (int) $correction->roi_days;
-        $definition['total_return_cap'] = bcadd((string) $correction->total_return_cap, '0', 4);
-        $definition['final_day_amount'] = bcadd((string) $correction->final_day_amount, '0', 4);
+        $preserveUncapped = Schema::hasColumn('package_roi_entitlement_corrections', 'preserve_uncapped')
+            && (bool) $correction->preserve_uncapped;
+        if (! $preserveUncapped) {
+            $definition['total_return_cap'] = bcadd((string) $correction->total_return_cap, '0', 4);
+            $definition['final_day_amount'] = bcadd((string) $correction->final_day_amount, '0', 4);
+        } else {
+            unset($definition['total_return_cap'], $definition['final_day_amount']);
+        }
         $definition['rounding_policy'] = (string) $correction->rounding_policy;
         $definition['display_daily'] = $correction->display_daily !== null
             ? bcadd((string) $correction->display_daily, '0', 4)
@@ -192,6 +213,9 @@ class PackageIncomeDefinitionResolver
             ? bcadd((string) $correction->display_monthly, '0', 4)
             : null;
         $definition['roi_entitlement_corrected'] = true;
+        $definition['roi_correction_effective_from'] = $correction->effective_from
+            ? $correction->effective_from->toDateString()
+            : null;
         $definition['source'] = self::SOURCE_ROI_ENTITLEMENT_CORRECTION;
 
         return $definition;

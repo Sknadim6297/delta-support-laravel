@@ -603,7 +603,7 @@ class PackageIncomeAccrual
             $package = $matches->first();
         }
 
-        $definition = $this->policy->definitionForPurchase($purchase);
+        $definition = $this->policy->definitionForPurchase($purchase, $date->toDateString());
         $originalFirst = $this->activation->originalFirstAccrualDate($purchase, $this->policy);
         if ($definition === null || $originalFirst === null) {
             return;

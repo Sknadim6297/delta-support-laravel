@@ -34,11 +34,12 @@ class PackageIncomePolicy
     }
 
     /**
+     * @param  string|null  $businessDate  YYYY-MM-DD for effective-dated ROI overlays
      * @return array{roi_daily: string, roi_days: int, commission_pool: ?string, commission_days: ?int, source?: string, package_plan_version_id?: ?int}|null
      */
-    public function definitionForPurchase(PackagePurchase $purchase): ?array
+    public function definitionForPurchase(PackagePurchase $purchase, ?string $businessDate = null): ?array
     {
-        return $this->resolver->forPurchase($purchase);
+        return $this->resolver->forPurchase($purchase, $businessDate);
     }
 
     public function roiEligible(PackagePurchase $purchase, ?Package $package): bool
