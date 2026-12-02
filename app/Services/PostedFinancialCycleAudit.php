@@ -9,9 +9,20 @@ use RuntimeException;
 /**
  * Read-only inspection of posted ROI and level-commission days.
  * Never writes wallets, accruals, controls, or ledger rows.
+ *
+ * ROI day-ledger stats include historical `roi` credits and unified `working`
+ * (and legacy `wallet`) credits with PROI references. Wallet-versus-ledger
+ * gaps are explained from consolidation rows, first-ledger opening balances,
+ * and full ledger nets; residual gaps stay unexplained.
  */
 class PostedFinancialCycleAudit
 {
+    /** @var list<string> */
+    private const WORKING_LEDGER_WALLETS = ['working', SpendableWallet::WALLET];
+
+    /** @var list<string> */
+    private const ROI_LEDGER_WALLETS = ['roi', 'working', SpendableWallet::WALLET];
+
     /**
      * @param  list<string>  $businessDates
      * @return array{
@@ -19,7 +30,8 @@ class PostedFinancialCycleAudit
      *   dates: list<array<string, mixed>>,
      *   rates: list<array{level: int, percentage: string, is_active: int, expected: string, matches: bool}>,
      *   package_income: array{DST-ROI-002: array<string, mixed>|null, DST-TOUR-003: mixed},
-     *   unique_indexes: array{roi: bool, level: bool, ledger_reference: bool, ledger_idempotency: bool}
+     *   unique_indexes: array{roi: bool, level: bool, ledger_reference: bool, ledger_idempotency: bool},
+     *   premium_recovery: array<string, mixed>
      * }
      */
     public function inspect(array $businessDates): array
@@ -55,6 +67,7 @@ class PostedFinancialCycleAudit
                 'ledger_reference' => $this->hasUniqueIndex('wallet_ledger_entries', 'wallet_ledger_entries_reference_unique'),
                 'ledger_idempotency' => $this->hasUniqueIndex('wallet_ledger_entries', 'wallet_ledger_entries_idempotency_key_unique'),
             ],
+            'premium_recovery' => $this->premiumRecovery(),
         ];
     }
 
@@ -72,7 +85,11 @@ class PostedFinancialCycleAudit
         $roi = DB::table('package_roi_accruals')->whereDate('business_date', $date);
         $level = DB::table('package_level_accruals')->whereDate('business_date', $date);
 
-        $roiRows = (clone $roi)->get(['reference', 'amount', 'status', 'member_id', 'package_purchase_id']);
+        $roiColumns = ['reference', 'amount', 'status', 'member_id', 'package_purchase_id'];
+        if (Schema::hasColumn('package_roi_accruals', 'credited_wallet')) {
+            $roiColumns[] = 'credited_wallet';
+        }
+        $roiRows = (clone $roi)->get($roiColumns);
         $levelRows = (clone $level)->get(['reference', 'amount', 'status', 'member_id', 'package_purchase_id', 'level', 'rate_percentage']);
 
         $roiMissingLedger = $roiRows
@@ -105,45 +122,39 @@ class PostedFinancialCycleAudit
             ->havingRaw('COUNT(*) > 1')
             ->get();
 
-        $ledgerRoi = DB::table('wallet_ledger_entries')
-            ->where('wallet', 'roi')
+        $ledgerRoiRows = DB::table('wallet_ledger_entries')
             ->where('direction', 'credit')
-            ->where('reference', 'like', 'PROI-%-'.$ymd);
-        $ledgerLevel = DB::table('wallet_ledger_entries')
-            ->where('wallet', 'working')
+            ->where('reference', 'like', 'PROI-%-'.$ymd)
+            ->whereIn('wallet', self::ROI_LEDGER_WALLETS)
+            ->get(['wallet', 'amount']);
+        $ledgerRoiByWallet = $this->sumByWallet($ledgerRoiRows);
+        $ledgerRoiAmount = $this->sumCollectionAmounts($ledgerRoiRows);
+
+        $ledgerLevelRows = DB::table('wallet_ledger_entries')
             ->where('direction', 'credit')
-            ->where('reference', 'like', 'PLVL-%-'.$ymd);
+            ->where('reference', 'like', 'PLVL-%-'.$ymd)
+            ->whereIn('wallet', self::WORKING_LEDGER_WALLETS)
+            ->get(['wallet', 'amount']);
+        $ledgerLevelByWallet = $this->sumByWallet($ledgerLevelRows);
+        $ledgerLevelAmount = $this->sumCollectionAmounts($ledgerLevelRows);
 
         $memberIds = $roiRows->pluck('member_id')
             ->merge($levelRows->pluck('member_id'))
             ->unique()
             ->values()
             ->all();
-        $walletVariances = [];
+
+        $explained = [];
+        $unexplained = [];
         foreach ($memberIds as $memberId) {
-            $member = DB::table('members')->where('member_id', $memberId)->first();
-            if ($member === null) {
+            $row = $this->reconcileMemberWallets((string) $memberId);
+            if ($row === null) {
                 continue;
             }
-            $roiLedger = (string) (DB::table('wallet_ledger_entries')
-                ->where('member_id', $memberId)
-                ->where('wallet', 'roi')
-                ->selectRaw("COALESCE(SUM(CASE WHEN direction='credit' THEN amount ELSE -amount END),0) as total")
-                ->value('total') ?? '0');
-            $workingLedger = (string) (DB::table('wallet_ledger_entries')
-                ->where('member_id', $memberId)
-                ->where('wallet', 'working')
-                ->selectRaw("COALESCE(SUM(CASE WHEN direction='credit' THEN amount ELSE -amount END),0) as total")
-                ->value('total') ?? '0');
-            if (bccomp((string) $member->roi_wallet_amount, bcadd($roiLedger, '0', 4), 4) !== 0
-                || bccomp((string) $member->working_wallet_amount, bcadd($workingLedger, '0', 4), 4) !== 0) {
-                $walletVariances[] = [
-                    'member_id' => $memberId,
-                    'roi_wallet' => (string) $member->roi_wallet_amount,
-                    'roi_ledger' => bcadd($roiLedger, '0', 4),
-                    'working_wallet' => (string) $member->working_wallet_amount,
-                    'working_ledger' => bcadd($workingLedger, '0', 4),
-                ];
+            if ($row['explained']) {
+                $explained[] = $row;
+            } else {
+                $unexplained[] = $row;
             }
         }
 
@@ -155,8 +166,10 @@ class PostedFinancialCycleAudit
                 'accrued' => $roiRows->where('status', 'accrued')->count(),
                 'calculated' => $roiRows->where('status', 'calculated')->count(),
                 'amount' => $this->sumAmounts($roiRows),
-                'ledger_rows' => (clone $ledgerRoi)->count(),
-                'ledger_amount' => bcadd((string) ((clone $ledgerRoi)->sum('amount') ?? '0'), '0', 4),
+                'ledger_rows' => $ledgerRoiRows->count(),
+                'ledger_amount' => $ledgerRoiAmount,
+                'ledger_by_wallet' => $ledgerRoiByWallet,
+                'credited_wallet_breakdown' => $this->creditedWalletBreakdown($roiRows),
                 'missing_ledger' => count($roiMissingLedger),
                 'duplicate_keys' => $dupRoi->count(),
             ],
@@ -165,22 +178,344 @@ class PostedFinancialCycleAudit
                 'accrued' => $levelRows->where('status', 'accrued')->count(),
                 'calculated' => $levelRows->where('status', 'calculated')->count(),
                 'amount' => $this->sumAmounts($levelRows),
-                'ledger_rows' => (clone $ledgerLevel)->count(),
-                'ledger_amount' => bcadd((string) ((clone $ledgerLevel)->sum('amount') ?? '0'), '0', 4),
+                'ledger_rows' => $ledgerLevelRows->count(),
+                'ledger_amount' => $ledgerLevelAmount,
+                'ledger_by_wallet' => $ledgerLevelByWallet,
                 'missing_ledger' => count($levelMissingLedger),
                 'duplicate_keys' => $dupLevel->count(),
             ],
             'duplicate_ledger_references' => $dupLedger->count(),
-            'wallet_variances' => $walletVariances,
+            'wallet_variances_explained' => $explained,
+            'wallet_variances_unexplained' => $unexplained,
+            // Backward-compatible alias: only genuine residuals fail the day.
+            'wallet_variances' => $unexplained,
             'ok' => $roiMissingLedger === []
                 && $levelMissingLedger === []
                 && $dupRoi->isEmpty()
                 && $dupLevel->isEmpty()
                 && $dupLedger->isEmpty()
-                && $walletVariances === []
+                && $unexplained === []
                 && $roiRows->where('status', 'calculated')->isEmpty()
                 && $levelRows->where('status', 'calculated')->isEmpty(),
         ];
+    }
+
+    /**
+     * Match every PLVL-PREM recovery accrual to its exact ledger credit.
+     *
+     * @return array<string, mixed>
+     */
+    private function premiumRecovery(): array
+    {
+        $accruals = DB::table('package_level_accruals')
+            ->where('reference', 'like', 'PLVL-PREM-%')
+            ->orderBy('id')
+            ->get(['id', 'reference', 'amount', 'status', 'member_id', 'package_purchase_id', 'business_date']);
+
+        $missing = [];
+        $mismatches = [];
+        $ledgerAmount = '0.0000';
+        $ledgerRows = 0;
+
+        foreach ($accruals as $accrual) {
+            $entries = DB::table('wallet_ledger_entries')
+                ->where('reference', $accrual->reference)
+                ->get(['id', 'member_id', 'wallet', 'direction', 'amount']);
+
+            if ($entries->isEmpty()) {
+                if ($accrual->status === 'accrued') {
+                    $missing[] = [
+                        'reference' => (string) $accrual->reference,
+                        'member_id' => (string) $accrual->member_id,
+                        'amount' => bcadd((string) $accrual->amount, '0', 4),
+                        'business_date' => (string) $accrual->business_date,
+                    ];
+                }
+
+                continue;
+            }
+
+            $ledgerRows += $entries->count();
+            foreach ($entries as $entry) {
+                $ledgerAmount = bcadd($ledgerAmount, (string) $entry->amount, 4);
+                $entryAmount = bcadd((string) $entry->amount, '0', 4);
+                $accrualAmount = bcadd((string) $accrual->amount, '0', 4);
+                $problems = [];
+                if ($entry->direction !== 'credit') {
+                    $problems[] = 'direction';
+                }
+                if (! in_array((string) $entry->wallet, self::WORKING_LEDGER_WALLETS, true)) {
+                    $problems[] = 'wallet';
+                }
+                if ((string) $entry->member_id !== (string) $accrual->member_id) {
+                    $problems[] = 'member_id';
+                }
+                if (bccomp($entryAmount, $accrualAmount, 4) !== 0) {
+                    $problems[] = 'amount';
+                }
+                if ($problems !== []) {
+                    $mismatches[] = [
+                        'reference' => (string) $accrual->reference,
+                        'accrual_amount' => $accrualAmount,
+                        'ledger_amount' => $entryAmount,
+                        'ledger_id' => (int) $entry->id,
+                        'problems' => $problems,
+                    ];
+                }
+            }
+        }
+
+        return [
+            'accrual_rows' => $accruals->count(),
+            'accrued_rows' => $accruals->where('status', 'accrued')->count(),
+            'accrual_amount' => $this->sumAmounts($accruals),
+            'ledger_rows' => $ledgerRows,
+            'ledger_amount' => $ledgerAmount,
+            'missing_ledger' => $missing,
+            'amount_mismatches' => $mismatches,
+            'ok' => $missing === [] && $mismatches === []
+                && $accruals->where('status', 'accrued')->count() === $ledgerRows
+                && bccomp($this->sumAmounts($accruals->where('status', 'accrued')), $ledgerAmount, 4) === 0,
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function reconcileMemberWallets(string $memberId): ?array
+    {
+        $member = DB::table('members')->where('member_id', $memberId)->first();
+        if ($member === null) {
+            return null;
+        }
+
+        $roiWallet = bcadd((string) $member->roi_wallet_amount, '0', 4);
+        $workingWallet = bcadd((string) $member->working_wallet_amount, '0', 4);
+
+        $consolidation = null;
+        if (Schema::hasTable('wallet_consolidations')) {
+            $row = DB::table('wallet_consolidations')->where('member_id', $memberId)->first();
+            if ($row !== null) {
+                $consolidation = [
+                    'id' => (int) $row->id,
+                    'working_before' => bcadd((string) $row->working_before, '0', 4),
+                    'roi_before' => bcadd((string) $row->roi_before, '0', 4),
+                    'unified_after' => bcadd((string) $row->unified_after, '0', 4),
+                    'created_at' => (string) $row->created_at,
+                ];
+            }
+        }
+
+        $consolidateLedgerId = DB::table('wallet_ledger_entries')
+            ->where('member_id', $memberId)
+            ->where('idempotency_key', 'consolidate:'.$memberId)
+            ->value('id');
+
+        if ($consolidation !== null) {
+            $roiNet = $this->ledgerNetAfter($memberId, ['roi'], $consolidateLedgerId, $consolidation['created_at']);
+            $workingNet = $this->ledgerNetAfter($memberId, self::WORKING_LEDGER_WALLETS, $consolidateLedgerId, $consolidation['created_at']);
+            $expectedRoi = $roiNet;
+            $expectedWorking = bcadd($consolidation['unified_after'], $workingNet, 4);
+            $openingRoi = '0.0000';
+            $openingWorking = $consolidation['working_before'];
+            $explanation = ['wallet_consolidation', 'post_consolidation_ledger'];
+        } else {
+            $openingRoi = $this->firstOpeningBalance($memberId, ['roi']);
+            $openingWorking = $this->firstOpeningBalance($memberId, self::WORKING_LEDGER_WALLETS);
+            $roiNet = $this->ledgerNet($memberId, ['roi']);
+            $workingNet = $this->ledgerNet($memberId, self::WORKING_LEDGER_WALLETS);
+            $expectedRoi = bcadd($openingRoi, $roiNet, 4);
+            $expectedWorking = bcadd($openingWorking, $workingNet, 4);
+            $explanation = [];
+            if (bccomp($openingRoi, '0', 4) !== 0 || bccomp($openingWorking, '0', 4) !== 0) {
+                $explanation[] = 'ledger_opening_balance';
+            }
+            if ($explanation === []) {
+                $explanation[] = 'ledger_net';
+            }
+        }
+
+        $roiResidual = bcsub($roiWallet, $expectedRoi, 4);
+        $workingResidual = bcsub($workingWallet, $expectedWorking, 4);
+        $explained = bccomp($roiResidual, '0', 4) === 0 && bccomp($workingResidual, '0', 4) === 0;
+
+        $rawRoiGap = bcsub($roiWallet, $this->ledgerNet($memberId, ['roi']), 4);
+        $rawWorkingGap = bcsub($workingWallet, $this->ledgerNet($memberId, self::WORKING_LEDGER_WALLETS), 4);
+        $naiveMismatch = bccomp($rawRoiGap, '0', 4) !== 0 || bccomp($rawWorkingGap, '0', 4) !== 0;
+
+        if ($explained && ! $naiveMismatch) {
+            return null;
+        }
+
+        $transfers = $this->transferEvidence($memberId);
+
+        return [
+            'member_id' => $memberId,
+            'roi_wallet' => $roiWallet,
+            'roi_ledger' => $this->ledgerNet($memberId, ['roi']),
+            'roi_expected' => $expectedRoi,
+            'roi_residual' => $roiResidual,
+            'working_wallet' => $workingWallet,
+            'working_ledger' => $this->ledgerNet($memberId, self::WORKING_LEDGER_WALLETS),
+            'working_expected' => $expectedWorking,
+            'working_residual' => $workingResidual,
+            'explained' => $explained,
+            'explanation' => $explained ? $explanation : ['unexplained_residual'],
+            'evidence' => [
+                'consolidation' => $consolidation,
+                'opening_balance_roi' => $openingRoi,
+                'opening_balance_working' => $openingWorking,
+                'post_cutoff_roi_ledger_net' => $consolidation !== null ? $roiNet : null,
+                'post_cutoff_working_ledger_net' => $consolidation !== null ? $workingNet : null,
+                'raw_roi_gap_without_adjustments' => $rawRoiGap,
+                'raw_working_gap_without_adjustments' => $rawWorkingGap,
+                'transfers' => $transfers,
+            ],
+        ];
+    }
+
+    /**
+     * @param  list<string>  $wallets
+     */
+    private function ledgerNet(string $memberId, array $wallets): string
+    {
+        $total = (string) (DB::table('wallet_ledger_entries')
+            ->where('member_id', $memberId)
+            ->whereIn('wallet', $wallets)
+            ->selectRaw("COALESCE(SUM(CASE WHEN direction='credit' THEN amount ELSE -amount END),0) as total")
+            ->value('total') ?? '0');
+
+        return bcadd($total, '0', 4);
+    }
+
+    /**
+     * @param  list<string>  $wallets
+     */
+    private function ledgerNetAfter(string $memberId, array $wallets, mixed $afterId, string $createdAt): string
+    {
+        $query = DB::table('wallet_ledger_entries')
+            ->where('member_id', $memberId)
+            ->whereIn('wallet', $wallets);
+
+        if ($afterId !== null) {
+            $query->where('id', '>', (int) $afterId);
+        } else {
+            $query->where('created_at', '>', $createdAt);
+        }
+
+        $total = (string) ($query
+            ->selectRaw("COALESCE(SUM(CASE WHEN direction='credit' THEN amount ELSE -amount END),0) as total")
+            ->value('total') ?? '0');
+
+        return bcadd($total, '0', 4);
+    }
+
+    /**
+     * @param  list<string>  $wallets
+     */
+    private function firstOpeningBalance(string $memberId, array $wallets): string
+    {
+        $opening = DB::table('wallet_ledger_entries')
+            ->where('member_id', $memberId)
+            ->whereIn('wallet', $wallets)
+            ->orderBy('id')
+            ->value('opening_balance');
+
+        if ($opening === null) {
+            return '0.0000';
+        }
+
+        return bcadd((string) $opening, '0', 4);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function transferEvidence(string $memberId): array
+    {
+        if (! Schema::hasTable('member_transfers')) {
+            return [
+                'available' => false,
+                'sent_count' => 0,
+                'received_count' => 0,
+                'sent_amount' => '0.0000',
+                'sent_fees' => '0.0000',
+                'received_amount' => '0.0000',
+            ];
+        }
+
+        $sent = DB::table('member_transfers')->where('sender_member_id', $memberId);
+        $received = DB::table('member_transfers')->where('receiver_member_id', $memberId);
+
+        return [
+            'available' => true,
+            'sent_count' => (clone $sent)->count(),
+            'received_count' => (clone $received)->count(),
+            'sent_amount' => bcadd((string) ((clone $sent)->sum('amount') ?? '0'), '0', 4),
+            'sent_fees' => bcadd((string) ((clone $sent)->sum('fee_amount') ?? '0'), '0', 4),
+            'received_amount' => bcadd((string) ((clone $received)->sum('amount') ?? '0'), '0', 4),
+        ];
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, object>  $rows
+     * @return array<string, array{rows: int, amount: string}>
+     */
+    private function sumByWallet($rows): array
+    {
+        $out = [];
+        foreach ($rows as $row) {
+            $wallet = (string) $row->wallet;
+            if (! isset($out[$wallet])) {
+                $out[$wallet] = ['rows' => 0, 'amount' => '0.0000'];
+            }
+            $out[$wallet]['rows']++;
+            $out[$wallet]['amount'] = bcadd($out[$wallet]['amount'], (string) $row->amount, 4);
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, object>  $rows
+     * @return array<string, array{rows: int, amount: string}>
+     */
+    private function creditedWalletBreakdown($rows): array
+    {
+        if ($rows->isEmpty()) {
+            return [];
+        }
+        $first = $rows->first();
+        if (! property_exists($first, 'credited_wallet')) {
+            return [];
+        }
+
+        $out = [];
+        foreach ($rows->where('status', 'accrued') as $row) {
+            $wallet = $row->credited_wallet === null || $row->credited_wallet === ''
+                ? 'roi_historical_null'
+                : (string) $row->credited_wallet;
+            if (! isset($out[$wallet])) {
+                $out[$wallet] = ['rows' => 0, 'amount' => '0.0000'];
+            }
+            $out[$wallet]['rows']++;
+            $out[$wallet]['amount'] = bcadd($out[$wallet]['amount'], (string) $row->amount, 4);
+        }
+
+        return $out;
+    }
+
+    /**
+     * @param  \Illuminate\Support\Collection<int, object>  $rows
+     */
+    private function sumCollectionAmounts($rows): string
+    {
+        $total = '0.0000';
+        foreach ($rows as $row) {
+            $total = bcadd($total, (string) $row->amount, 4);
+        }
+
+        return $total;
     }
 
     /**

@@ -67,6 +67,18 @@ class AuditPostedFinancialCycle extends Command
             ], $rateMismatch));
         }
 
+        $premium = $report['premium_recovery'];
+        $this->newLine();
+        $this->info('Premium recovery ledger verification (PLVL-PREM-*): '.($premium['ok'] ? 'OK' : 'ISSUES'));
+        $this->line('Accrual rows / accrued: '.$premium['accrual_rows'].' / '.$premium['accrued_rows'].' amount='.$premium['accrual_amount']);
+        $this->line('Matching ledger credits: '.$premium['ledger_rows'].' amount='.$premium['ledger_amount']);
+        foreach ($premium['missing_ledger'] as $missing) {
+            $this->warn('Missing Premium ledger: '.json_encode($missing));
+        }
+        foreach ($premium['amount_mismatches'] as $mismatch) {
+            $this->warn('Premium ledger mismatch: '.json_encode($mismatch));
+        }
+
         foreach ($report['dates'] as $day) {
             $this->newLine();
             $this->info('Business date '.$day['business_date'].': '.($day['ok'] ? 'OK' : 'ISSUES'));
@@ -83,13 +95,26 @@ class AuditPostedFinancialCycle extends Command
                     ['Duplicate accrual keys', (string) $day['roi']['duplicate_keys'], (string) $day['commissions']['duplicate_keys']],
                 ]
             );
+            if ($day['roi']['ledger_by_wallet'] !== []) {
+                $this->line('ROI ledger by wallet: '.json_encode($day['roi']['ledger_by_wallet']));
+            }
+            if (($day['roi']['credited_wallet_breakdown'] ?? []) !== []) {
+                $this->line('ROI accrual credited_wallet: '.json_encode($day['roi']['credited_wallet_breakdown']));
+            }
+            if ($day['commissions']['ledger_by_wallet'] !== []) {
+                $this->line('Commission ledger by wallet: '.json_encode($day['commissions']['ledger_by_wallet']));
+            }
             $this->line('Duplicate ledger references: '.$day['duplicate_ledger_references']);
-            $this->line('Wallet vs ledger variances for touched members: '.count($day['wallet_variances']));
+            $this->line('Wallet variances explained (consolidation/opening/ledger): '.count($day['wallet_variances_explained']));
+            $this->line('Wallet variances unexplained: '.count($day['wallet_variances_unexplained']));
             foreach ($day['runs'] as $run) {
                 $this->line('Run #'.$run['id'].' '.$run['status'].' roi='.$run['credited_roi'].' commissions='.$run['credited_commissions'].' :: '.$run['message']);
             }
-            foreach ($day['wallet_variances'] as $variance) {
-                $this->warn(json_encode($variance));
+            foreach ($day['wallet_variances_explained'] as $variance) {
+                $this->line('Explained: '.json_encode($variance));
+            }
+            foreach ($day['wallet_variances_unexplained'] as $variance) {
+                $this->warn('Unexplained: '.json_encode($variance));
             }
         }
 
@@ -100,6 +125,7 @@ class AuditPostedFinancialCycle extends Command
             || ! $report['unique_indexes']['ledger_idempotency']
             || $report['package_income']['DST-ROI-002'] === null
             || $report['package_income']['DST-TOUR-003'] === null
+            || ! $report['premium_recovery']['ok']
             || collect($report['dates'])->contains(fn (array $day): bool => ! $day['ok']);
 
         return $failed ? self::FAILURE : self::SUCCESS;
