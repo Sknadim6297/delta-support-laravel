@@ -6,13 +6,13 @@ use App\Http\Controllers\Controller;
 use App\Models\Package;
 use App\Models\PackagePlanAudit;
 use App\Models\PackagePlanVersion;
-use App\Models\PackagePurchase;
 use App\Models\User;
 use App\Models\WalletLedgerEntry;
 use App\Services\PackageAutoRoiControl;
 use App\Services\PackageIncomeDefinitionResolver;
 use App\Services\PackageIncomePolicy;
 use App\Services\PackagePlanAdministration;
+use App\Services\PackageSalesAggregation;
 use App\Support\PackageValidityDisplay;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -24,14 +24,10 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 class PackageController extends Controller
 {
-    public function index(Request $request, PackageIncomePolicy $policy, PackageAutoRoiControl $autoRoi): View
+    public function index(Request $request, PackageIncomePolicy $policy, PackageAutoRoiControl $autoRoi, PackageSalesAggregation $sales): View
     {
         $packages = Package::query()
             ->with(['activePlanVersion'])
-            ->withCount([
-                'purchases as approved_purchases_count' => fn ($query) => $query->where('status', PackagePurchase::APPROVED),
-                'purchases as total_purchases_count',
-            ])
             ->when($request->filled('q'), function ($query) use ($request): void {
                 $term = '%'.trim((string) $request->query('q')).'%';
                 $query->where(function ($inner) use ($term): void {
@@ -46,10 +42,19 @@ class PackageController extends Controller
             ->paginate(15)
             ->withQueryString();
 
+        $salesById = $sales->statsForMany($packages->getCollection());
         $incomeRules = [];
         $adminRoiById = [];
         $autoRoiById = [];
         foreach ($packages as $package) {
+            $stats = $salesById[(int) $package->id] ?? [
+                'approved_quantity' => 0,
+                'approved_amount' => '0.0000',
+                'total_quantity' => 0,
+            ];
+            $package->approved_purchases_count = $stats['approved_quantity'];
+            $package->approved_sales_amount = $stats['approved_amount'];
+            $package->total_purchases_count = $stats['total_quantity'];
             $incomeRules[$package->code] = $policy->definition($package->code);
             // Admin list shows the managed plan ROI (what Admin saved), not a stale candidate/legacy fallback.
             $adminRoiById[$package->id] = $this->adminManagedRoi($package, $incomeRules[$package->code]);
@@ -111,9 +116,10 @@ class PackageController extends Controller
             ->with('success', 'Package created. Auto ROI stays OFF until you turn it ON. No wallets were credited.');
     }
 
-    public function show(Package $package, PackageIncomePolicy $policy, PackagePlanAdministration $plans, PackageAutoRoiControl $autoRoi): View
+    public function show(Package $package, PackageIncomePolicy $policy, PackagePlanAdministration $plans, PackageAutoRoiControl $autoRoi, PackageSalesAggregation $sales): View
     {
         $package->load(['activePlanVersion', 'planVersions' => fn ($q) => $q->orderByDesc('version_number')]);
+        $salesStats = $sales->statsFor($package);
 
         return view('admin.packages.show', [
             'package' => $package,
@@ -121,6 +127,7 @@ class PackageController extends Controller
             'incomeRule' => $policy->definition((string) $package->code),
             'status' => $plans->statusIndicators($package),
             'autoRoiStatus' => $autoRoi->effectiveStatus($package),
+            'salesStats' => $salesStats,
             'versions' => $package->planVersions,
             'audits' => PackagePlanAudit::query()->where('package_id', $package->id)->latest('id')->limit(50)->get(),
         ]);

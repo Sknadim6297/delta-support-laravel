@@ -55,13 +55,18 @@ class MemberTransferController extends Controller
 
         $memberId = trim((string) $request->query('member_id', ''));
         $receiver = Member::query()->where('member_id', $memberId)->first();
-        if (! $receiver || $receiver->status !== 'active' || app(LocalTestMarker::class)->isEmail($receiver->email) || $receiver->member_id === $sender->member_id) {
-            return response()->json(['message' => 'No active member matches that ID.'], 404);
+        if (! $receiver
+            || ! in_array($receiver->status, ['active', 'inactive'], true)
+            || app(LocalTestMarker::class)->isEmail($receiver->email)
+            || $receiver->member_id === $sender->member_id) {
+            return response()->json(['message' => 'No eligible member matches that ID.'], 404);
         }
 
         return response()->json([
             'member_id' => $receiver->member_id,
             'member_name' => $receiver->member_name,
+            'status' => $receiver->status,
+            'status_label' => $receiver->status === 'active' ? 'Active' : 'Inactive',
         ]);
     }
 
@@ -102,6 +107,7 @@ class MemberTransferController extends Controller
         $request->session()->put(self::PREVIEW, [
             'receiver_member_id' => $quote['receiver']->member_id,
             'receiver_name' => $quote['receiver']->member_name,
+            'receiver_status' => $quote['receiver']->status,
             'amount' => $quote['amount'],
             'fee' => $quote['fee'],
             'total' => $quote['total'],
@@ -220,9 +226,14 @@ class MemberTransferController extends Controller
             ? (string) $preview['source_wallet']
             : MemberTransfer::WALLET;
 
+        $receiverStatus = in_array((string) ($preview['receiver_status'] ?? ''), ['active', 'inactive'], true)
+            ? (string) $preview['receiver_status']
+            : 'active';
+
         return [
             'receiver_member_id' => (string) $preview['receiver_member_id'],
             'receiver_name' => (string) $preview['receiver_name'],
+            'receiver_status' => $receiverStatus,
             'amount' => (string) $preview['amount'],
             'fee' => (string) $preview['fee'],
             'total' => (string) $preview['total'],

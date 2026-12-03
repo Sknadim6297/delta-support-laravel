@@ -11,6 +11,7 @@ use App\Models\PackagePurchase;
 use App\Models\PackageRoiAccrual;
 use App\Models\RoiTransaction;
 use App\Services\LocalTestMarker;
+use App\Services\PackageSalesAggregation;
 use App\Support\MoneyDisplay;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -650,9 +651,7 @@ class CatalogReport
 
     private function packageConstraint(Builder $query, string $package): Builder
     {
-        return $query->where(function (Builder $inner) use ($package): void {
-            $inner->where('package_code', $package)->orWhere('package_id', $package);
-        });
+        return app(PackageSalesAggregation::class)->constrainFilter($query, $package);
     }
 
     private function search(Builder $query, ?string $term, array $columns): void

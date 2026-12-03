@@ -8,6 +8,7 @@ use App\Models\PackagePurchase;
 use App\Models\MemberPaymentControl;
 use App\Services\MemberEmailAccountPolicy;
 use App\Services\MemberPaymentControlService;
+use App\Services\PackageSalesAggregation;
 use App\Services\Rewards\TeamBusinessCalculationService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -50,8 +51,8 @@ class MemberDirectoryController extends Controller
             })
             ->when($packageFilter !== '', function ($query) use ($packageFilter): void {
                 $query->whereHas('packagePurchases', function ($purchaseQuery) use ($packageFilter): void {
-                    $purchaseQuery->where('status', PackagePurchase::APPROVED)
-                        ->where('package_code', $packageFilter);
+                    $purchaseQuery->where('status', PackagePurchase::APPROVED);
+                    app(PackageSalesAggregation::class)->constrainFilter($purchaseQuery, $packageFilter);
                 });
             })
             ->latest('id')

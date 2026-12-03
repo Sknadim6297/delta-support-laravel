@@ -13,7 +13,7 @@
         <dl class="ds-mm-stats">
             <div><dt>Sender</dt><dd>{{ $member->member_id }}</dd></div>
             <div><dt>Wallet</dt><dd>Wallet</dd></div>
-            <div><dt>Receiver</dt><dd>{{ $preview['receiver_name'] }} · {{ $preview['receiver_member_id'] }}</dd></div>
+            <div><dt>Receiver</dt><dd>{{ $preview['receiver_name'] }} · {{ $preview['receiver_member_id'] }} · {{ ($preview['receiver_status'] ?? 'active') === 'active' ? 'Active' : 'Inactive' }}</dd></div>
             <div><dt>Recipient wallet</dt><dd>Wallet</dd></div>
             <div><dt>Transfer amount</dt><dd>{{ \App\Support\MoneyDisplay::usdt($preview['amount']) }}</dd></div>
             <div><dt>Admin charge</dt><dd>{{ \App\Support\MoneyDisplay::usdt($preview['fee']) }}</dd></div>

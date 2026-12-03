@@ -7,10 +7,13 @@ use App\Models\LevelCommissionTransaction;
 use App\Models\Member;
 use App\Models\MemberTransfer;
 use App\Models\MemberTransferSetting;
+use App\Models\Package;
+use App\Models\PackagePurchase;
 use App\Models\User;
 use App\Models\WalletLedgerEntry;
 use App\Models\WithdrawalRequest;
 use App\Services\MemberTransferWorkflow;
+use App\Services\PackagePurchaseService;
 use App\Services\WalletBalanceReconciliation;
 use App\Support\WalletLedgerDirection;
 use App\Support\WithdrawalStatus;
@@ -168,12 +171,80 @@ class MemberTransferTest extends TestCase
         $this->review($sender, $sender->member_id, '1')->assertSessionHasErrors('receiver_member_id');
         $this->review($sender, 'STMISSING', '1')->assertSessionHasErrors('receiver_member_id');
 
-        $receiver->forceFill(['status' => 'inactive'])->save();
+        $receiver->forceFill(['status' => 'banned'])->save();
         $this->review($sender, $receiver->member_id, '1')->assertSessionHasErrors('receiver_member_id');
         $receiver->forceFill(['status' => 'active'])->save();
 
         $this->assertSame('10.0000', (string) $sender->fresh()->working_wallet_amount);
         $this->assertSame(0, MemberTransfer::query()->count());
+    }
+
+    public function test_active_sender_can_transfer_to_inactive_receiver_without_activating(): void
+    {
+        $sender = $this->member('ST100100', '100.0000', self::PIN);
+        $receiver = $this->member('ST100200', '0.0000');
+        $receiver->forceFill(['status' => 'inactive'])->save();
+        $this->enableTransfers();
+
+        $this->withSession(['member_context_id' => $sender->member_id])
+            ->getJson(route('member.transfers.receiver', ['member_id' => $receiver->member_id]))
+            ->assertOk()
+            ->assertJson([
+                'member_id' => $receiver->member_id,
+                'status' => 'inactive',
+                'status_label' => 'Inactive',
+            ]);
+
+        $this->submit($sender, $receiver->member_id, '25')->assertRedirect();
+        $this->assertSame('25.0000', (string) $receiver->fresh()->working_wallet_amount);
+        $this->assertSame('inactive', $receiver->fresh()->status);
+        $this->assertSame('75.0000', (string) $sender->fresh()->working_wallet_amount);
+    }
+
+    public function test_inactive_receiver_keeps_one_percent_fee_and_can_purchase_with_received_funds(): void
+    {
+        config([
+            'deltasupport.wallet_package_purchase.enabled' => true,
+            'deltasupport.wallet_ledger.enabled' => true,
+        ]);
+        $sender = $this->member('ST100100', '200.0000', self::PIN);
+        $receiver = $this->member('ST100200', '0.0000');
+        $receiver->forceFill(['status' => 'inactive'])->save();
+        MemberTransferSetting::current()->forceFill([
+            'member_transfers_enabled' => true,
+            'fee_type' => 'percent',
+            'fee_value' => '1.0000',
+            'fee_amount' => '0.0000',
+        ])->save();
+
+        $this->submit($sender, $receiver->member_id, '100')->assertRedirect();
+        $transfer = MemberTransfer::query()->firstOrFail();
+        $this->assertSame('1.0000', (string) $transfer->fee_amount);
+        $this->assertSame('99.0000', (string) $sender->fresh()->working_wallet_amount);
+        $this->assertSame('100.0000', (string) $receiver->fresh()->working_wallet_amount);
+        $this->assertSame('inactive', $receiver->fresh()->status);
+
+        $package = Package::query()->create([
+            'code' => 'DST-XFER-001',
+            'name' => 'Transfer Buy Package',
+            'package_type' => Package::TYPE_TOUR_ROI,
+            'price_usd' => '50.0000',
+            'denomination' => 'USDT',
+            'roi_eligible' => true,
+            'level_commission_eligible' => true,
+            'is_active' => true,
+            'purchase_available' => true,
+            'sort_order' => 1,
+        ]);
+        $admin = User::factory()->create(['is_admin' => true]);
+        $purchase = app(PackagePurchaseService::class)->submitWallet($receiver->fresh(), $package, (string) Str::uuid());
+        $this->assertSame(PackagePurchase::PENDING, $purchase->status);
+        $this->assertSame('inactive', $receiver->fresh()->status);
+
+        app(PackagePurchaseService::class)->approve($purchase, $admin);
+        $this->assertSame(PackagePurchase::APPROVED, $purchase->fresh()->status);
+        $this->assertSame('active', $receiver->fresh()->status);
+        $this->assertSame('50.0000', (string) $receiver->fresh()->working_wallet_amount);
     }
 
     public function test_inactive_sender_cannot_review_a_transfer(): void

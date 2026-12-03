@@ -66,6 +66,9 @@
                     <td>{{ \App\Support\MoneyDisplay::format($package->price_usd, 'USDT') }}</td>
                     <td>
                         {{ (int) ($package->approved_purchases_count ?? 0) }}
+                        @if (! empty($package->approved_sales_amount))
+                            <div><small>{{ \App\Support\MoneyDisplay::usdt($package->approved_sales_amount) }}</small></div>
+                        @endif
                         @if ((int) ($package->total_purchases_count ?? 0) > (int) ($package->approved_purchases_count ?? 0))
                             <div><small>{{ (int) $package->total_purchases_count }} total</small></div>
                         @endif

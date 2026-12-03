@@ -32,7 +32,12 @@
             <div><strong>Code</strong><div>{{ $package->code }}</div></div>
             <div><strong>Price</strong><div>{{ \App\Support\MoneyDisplay::format($package->price_usd, $package->denomination) }}</div></div>
             <div><strong>Type</strong><div>{{ $package->typeLabel() }}</div></div>
-            <div><strong>Purchases</strong><div>{{ $package->purchases()->count() }}</div></div>
+            <div>
+                <strong>Approved sales</strong>
+                <div>{{ (int) ($salesStats['approved_quantity'] ?? 0) }}</div>
+                <div><small>{{ \App\Support\MoneyDisplay::usdt($salesStats['approved_amount'] ?? '0.0000') }}</small></div>
+            </div>
+            <div><strong>All purchase rows</strong><div>{{ (int) ($salesStats['total_quantity'] ?? 0) }}</div></div>
             <div><strong>Package Validity</strong><div>{{ \App\Support\PackageValidityDisplay::label($plan ?? $package) }}</div></div>
             <div class="ds-field-span"><strong>Description</strong><div>{{ $package->description ?: '—' }}</div></div>
         </div>

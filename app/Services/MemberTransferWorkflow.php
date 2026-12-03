@@ -432,7 +432,7 @@ class MemberTransferWorkflow
         $receiver = Member::query()->where('member_id', $memberId)->first();
         if (! $receiver) {
             throw ValidationException::withMessages([
-                'receiver_member_id' => 'No active member matches that ID.',
+                'receiver_member_id' => 'No member matches that ID.',
             ]);
         }
 
@@ -449,12 +449,21 @@ class MemberTransferWorkflow
                 $role === 'sender' ? 'transfer' : 'receiver_member_id' => $message,
             ]);
         }
-        if ($member->status !== 'active') {
-            $message = $role === 'sender'
-                ? 'Your account must be active before you can transfer funds.'
-                : 'The receiver is not an active member.';
+        if ($role === 'sender') {
+            if ($member->status !== 'active') {
+                throw ValidationException::withMessages([
+                    'transfer' => 'Your account must be active before you can transfer funds.',
+                ]);
+            }
+
+            return;
+        }
+
+        // Receivers: valid active or inactive members may receive funds.
+        // Other statuses stay blocked. Receiving funds does not activate the account.
+        if (! in_array($member->status, ['active', 'inactive'], true)) {
             throw ValidationException::withMessages([
-                $role === 'sender' ? 'transfer' : 'receiver_member_id' => $message,
+                'receiver_member_id' => 'This member cannot receive a transfer.',
             ]);
         }
     }

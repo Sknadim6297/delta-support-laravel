@@ -3,7 +3,7 @@
 @section('page-title', 'Transfer Funds')
 
 @section('content')
-<x-members.shell kicker="Earnings" lead="Send USDT from your wallet to another active member. This stays inside Delta Support and does not broadcast a blockchain transaction. Package purchases are not made from this page.">
+<x-members.shell kicker="Earnings" lead="Send USDT from your wallet to another member (active or inactive). This stays inside Delta Support and does not broadcast a blockchain transaction. Package purchases are not made from this page.">
     @if ($errors->any())
         <x-ui.alert type="error">{{ $errors->first() }}</x-ui.alert>
     @endif
@@ -114,7 +114,8 @@
                         }).then(function (result) {
                             status.textContent = result.ok && result.body.member_name
                                 ? result.body.member_name + ' · ' + result.body.member_id
-                                : (result.body.message || 'No active member matches that ID.');
+                                    + (result.body.status_label ? ' · ' + result.body.status_label : '')
+                                : (result.body.message || 'No eligible member matches that ID.');
                         }).catch(function () {
                             status.textContent = 'The receiver name could not be checked. You can still review the transfer.';
                         });
