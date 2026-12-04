@@ -6,13 +6,16 @@ use App\Models\LevelCommissionTransaction;
 use App\Models\Member;
 use App\Models\MemberPaymentBlock;
 use App\Models\Package;
+use App\Models\PackageIncomeActivation;
 use App\Models\PackageIncomeTerm;
 use App\Models\PackageLevelAccrual;
 use App\Models\PackageLevelIncomeEntitlementCorrection;
 use App\Models\PackagePlanVersion;
 use App\Models\PackagePurchase;
 use App\Models\PackagePurchasePackageIdCorrection;
+use App\Models\PackageRoiAccrual;
 use App\Models\WalletLedgerEntry;
+use App\Models\User;
 use App\Support\SevenPackageLevelIncome;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -34,6 +37,7 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
             'deltasupport.package_income.timezone' => 'Asia/Kolkata',
             'deltasupport.package_income.schedule_time' => '00:10',
             'deltasupport.package_income.wait_days' => 10,
+            'deltasupport.package_income.activation_required_packages' => [],
             'deltasupport.member_payment_controls.financial_integration_authorized' => false,
         ]);
     }
@@ -603,6 +607,16 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
             null,
             10
         );
+        $share10Source = $this->member('STSRC4004', 'STREC004', '2026-09-01 00:00:00');
+        $share10Purchase = $this->approvePurchase(
+            $share10Source,
+            $packages[SevenPackageLevelIncome::SHARE_10_CODE],
+            '2026-10-01 10:00:00',
+            null,
+            null,
+            10,
+            '10.0000'
+        );
         $correctedSource = $this->member('STSRC4002', 'STREC004', '2026-09-01 00:00:00');
         $correctedPurchase = $this->approvePurchase(
             $correctedSource,
@@ -632,17 +646,24 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
             'reason' => 'isolated correction fixture',
         ]);
 
-        $beforeWait = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-10');
+        $beforeWait = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-09');
         $this->assertSame([], $beforeWait['recovery_lines']);
 
         $report = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-11');
         $retroLine = collect($report['recovery_lines'])->firstWhere('source_purchase_id', (int) $retroPurchase->id);
+        $share10Line = collect($report['recovery_lines'])->first(
+            fn (array $line): bool => $line['source_purchase_id'] === (int) $share10Purchase->id
+                && $line['business_date'] === '2026-10-10'
+                && $line['level'] === 1
+        );
         $correctedLine = collect($report['recovery_lines'])->firstWhere('source_purchase_id', (int) $correctedPurchase->id);
         $partialRow = collect($report['purchases'])->firstWhere('source_purchase_id', (int) $partialPurchase->id);
         $this->assertSame('retroactive_policy', $retroLine['entitlement_class']);
-        $this->assertSame('2026-10-11', $retroLine['business_date']);
-        $this->assertSame('2026-10-11', collect($report['purchases'])
-            ->firstWhere('source_purchase_id', (int) $retroPurchase->id)['proposed_retroactive_first_accrual_date']);
+        $this->assertSame('2026-10-10', $retroLine['business_date']);
+        $retroPurchaseRow = collect($report['purchases'])
+            ->firstWhere('source_purchase_id', (int) $retroPurchase->id);
+        $this->assertSame(10, $retroPurchaseRow['historical_wait_days']);
+        $this->assertSame('2026-10-10', $retroPurchaseRow['proposed_retroactive_first_accrual_date']);
         $this->assertSame('originally_authorized', $correctedLine['entitlement_class']);
         $this->assertSame('blocked', $partialRow['original_entitlement']);
         $this->assertSame([], collect($report['recovery_lines'])
@@ -650,6 +671,10 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
             ->all());
         $this->assertSame(1, $report['source_counts']['purchases_with_existing_corrections']);
         $this->assertSame('0.0300', $retroLine['expected_commission']);
+        $this->assertSame(
+            SevenPackageLevelIncome::share10DailyAllocationForDay(0)[1],
+            $share10Line['expected_commission']
+        );
     }
 
     public function test_artisan_json_preview_is_read_only_and_reports_explicit_purchase_slots(): void
@@ -671,8 +696,18 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
 
         $this->assertSame(0, $exit);
         $this->assertFalse($report['mutates']);
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $report['preview_fingerprint']);
         foreach ([42, 47, 48, 49, 50, 51, 73] as $purchaseId) {
             $this->assertArrayHasKey($purchaseId, $report['explicit_purchases']);
+        }
+        foreach ([
+            ['financial:correct-global-level-income-entitlements', ['--as-of' => '2026-12-04', '--preview' => true]],
+            ['financial:post-global-level-income-recovery', ['--as-of' => '2026-12-04', '--preview' => true]],
+            ['financial:reconcile-global-level-income-recovery', ['--as-of' => '2026-12-04', '--json' => true]],
+        ] as [$command, $options]) {
+            $this->assertSame(0, Artisan::call($command, $options));
+            $commandReport = json_decode(Artisan::output(), true, 512, JSON_THROW_ON_ERROR);
+            $this->assertFalse($commandReport['mutates']);
         }
         $this->assertSame($before, [
             'members' => Member::query()->count(),
@@ -681,6 +716,281 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
             'ledger' => WalletLedgerEntry::query()->count(),
             'legacy' => LevelCommissionTransaction::query()->count(),
         ]);
+    }
+
+    public function test_global_recovery_corrects_missing_entitlement_and_posts_only_partial_difference_once(): void
+    {
+        config([
+            'deltasupport.global_level_income_recovery.entitlement_correction_authorized' => true,
+            'deltasupport.global_level_income_recovery.posting_authorized' => true,
+        ]);
+        $packages = $this->seedChartPackages();
+        $this->member('ST666666', 'ST666666', '2026-09-01 00:00:00');
+        $recipient = $this->member('STREC900', 'ST666666', '2026-09-01 00:00:00');
+        $activationPurchase = $this->approvePurchase($recipient, $packages['DST-ROI-002'], '2026-09-01 10:00:00', '0.2400', 400);
+        DB::table('members')
+            ->where('member_id', $recipient->member_id)
+            ->update(['roi_wallet_amount' => '0.5000']);
+        PackageRoiAccrual::query()->create([
+            'reference' => 'PROI-'.$activationPurchase->id.'-20260911',
+            'idempotency_key' => (string) Str::uuid(),
+            'package_purchase_id' => $activationPurchase->id,
+            'member_id' => $recipient->member_id,
+            'member_name' => $recipient->member_name,
+            'package_code' => 'DST-ROI-002',
+            'package_name' => $activationPurchase->package_name,
+            'business_date' => '2026-09-11',
+            'amount' => '0.5000',
+            'status' => 'accrued',
+        ]);
+        WalletLedgerEntry::query()->create([
+            'wallet' => 'roi',
+            'direction' => 'credit',
+            'amount' => '0.5000',
+            'opening_balance' => '0.0000',
+            'closing_balance' => '0.5000',
+            'denomination' => 'USDT',
+            'member_id' => $recipient->member_id,
+            'reference' => 'PROI-'.$activationPurchase->id.'-20260911',
+            'idempotency_key' => (string) Str::uuid(),
+            'package_purchase_id' => $activationPurchase->id,
+            'actor' => 'fixture',
+            'reason' => 'pre-existing ROI wallet history fixture',
+        ]);
+        $source = $this->member('STSRC900', $recipient->member_id, '2026-09-01 00:00:00');
+        $purchase = $this->approvePurchase(
+            $source,
+            $packages['DST-RY-006'],
+            '2026-10-01 10:00:00',
+            null,
+            null,
+            10
+        );
+
+        $reference = 'PLVL-'.$purchase->id.'-'.$recipient->member_id.'-20261010';
+        PackageLevelAccrual::query()->create([
+            'reference' => $reference,
+            'idempotency_key' => (string) Str::uuid(),
+            'package_purchase_id' => $purchase->id,
+            'member_id' => $recipient->member_id,
+            'member_name' => $recipient->member_name,
+            'from_member_id' => $source->member_id,
+            'from_member_name' => $source->member_name,
+            'level' => 1,
+            'package_code' => 'DST-RY-006',
+            'package_name' => $purchase->package_name,
+            'business_date' => '2026-10-10',
+            'pool_amount' => '0.1200',
+            'rate_percentage' => '25.0000',
+            'amount' => '0.0100',
+            'status' => 'accrued',
+        ]);
+        DB::table('members')
+            ->where('member_id', $recipient->member_id)
+            ->update(['working_wallet_amount' => '0.0100']);
+        WalletLedgerEntry::query()->create([
+            'wallet' => 'working',
+            'direction' => 'credit',
+            'amount' => '0.0100',
+            'opening_balance' => '0.5000',
+            'closing_balance' => '0.5100',
+            'denomination' => 'USDT',
+            'member_id' => $recipient->member_id,
+            'reference' => $reference,
+            'idempotency_key' => (string) Str::uuid(),
+            'package_purchase_id' => $purchase->id,
+            'actor' => 'fixture',
+            'reason' => 'partial existing credit fixture',
+        ]);
+
+        $actions = app(\App\Services\GlobalLevelIncomeRecoveryActions::class);
+        $correctionProposal = $actions->correctionPreview('2026-10-10');
+        $candidate = $correctionProposal['candidates'][0];
+        $this->assertSame('2026-10-10', $candidate['effective_first_accrual_date']);
+        $this->assertSame('retroactive_policy', $candidate['recovery_class']);
+        $admin = User::factory()->create(['is_admin' => true]);
+        $actions->applyEntitlementCorrections(
+            $admin,
+            '2026-10-10',
+            \App\Services\GlobalLevelIncomeRecoveryActions::ENTITLEMENT_CONFIRM,
+            $correctionProposal['preview_fingerprint']
+        );
+
+        $correction = PackageLevelIncomeEntitlementCorrection::query()
+            ->where('package_purchase_id', $purchase->id)
+            ->firstOrFail();
+        $this->assertSame('2026-10-10', $correction->effective_first_accrual_date->toDateString());
+        $this->assertSame('retroactive_policy', $correction->recovery_class);
+        $this->assertSame('2027-11-13', $correction->effective_first_accrual_date->addDays(399)->toDateString());
+        $this->assertNull($purchase->incomeTerm->commission_base);
+
+        $policy = app(\App\Services\PackageIncomePolicy::class);
+        $this->assertSame('2026-10-11', $policy->firstAccrualDate($purchase)->toDateString());
+        $this->assertSame('2026-10-10', $policy->levelIncomeFirstAccrualDate($purchase)->toDateString());
+        $calculationRow = collect(app(\App\Services\PackageIncomeCalculationPreview::class)
+            ->forDate('2026-10-10')['rows'])
+            ->firstWhere('purchase_id', (string) $purchase->id);
+        $this->assertSame('2026-10-10', $calculationRow['first_commission_date']);
+        $this->assertSame('Not stored', $calculationRow['first_roi_date']);
+        $historyRow = collect(app(\App\Services\PackageIncomeHistoryPreview::class)
+            ->rows('2026-10-10'))
+            ->firstWhere('member_id', $source->member_id);
+        $this->assertSame('2026-10-10', $historyRow['first_commission_date']);
+        $this->assertSame('2026-10-10', $historyRow['first_income_date']);
+
+        $fresh = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-10');
+        $correctedPurchaseRow = collect($fresh['purchases'])
+            ->firstWhere('source_purchase_id', (int) $purchase->id);
+        $line = collect($fresh['recovery_lines'])->firstWhere('source_purchase_id', (int) $purchase->id);
+        $this->assertSame('missing', $correctedPurchaseRow['original_entitlement']);
+        $this->assertNull($correctedPurchaseRow['original_pool']);
+        $this->assertSame('2026-10-11', $correctedPurchaseRow['original_first_accrual_date']);
+        $this->assertSame('2026-10-10', $correctedPurchaseRow['effective_level_income_first_accrual_date']);
+        $this->assertSame('retroactive_policy_overlay', $correctedPurchaseRow['original_vs_chart']);
+        $this->assertSame('retroactive_policy', $line['entitlement_class']);
+        $this->assertSame('0.0100', $line['already_credited']);
+        $this->assertSame('0.0200', $line['unpaid_difference']);
+        $this->assertSame('matched', $line['credit_reconciliation']);
+
+        $poster = \Mockery::mock(\App\Services\WalletLedgerPoster::class);
+        $poster->shouldReceive('append')->once()->andThrow(new \RuntimeException('fixture ledger failure'));
+        $this->app->instance(\App\Services\WalletLedgerPoster::class, $poster);
+        $this->app->forgetInstance(\App\Services\GlobalLevelIncomeRecoveryActions::class);
+        try {
+            app(\App\Services\GlobalLevelIncomeRecoveryActions::class)->postMissedIncome(
+                $admin,
+                '2026-10-10',
+                \App\Services\GlobalLevelIncomeRecoveryActions::POSTING_CONFIRM,
+                $fresh['preview_fingerprint']
+            );
+            $this->fail('A ledger failure did not abort recovery.');
+        } catch (\RuntimeException $exception) {
+            $this->assertSame('fixture ledger failure', $exception->getMessage());
+        }
+        $this->assertSame('0.0100', $recipient->fresh()->working_wallet_amount);
+        $this->assertSame(1, PackageLevelAccrual::query()->where('package_purchase_id', $purchase->id)->count());
+        $this->assertSame(1, WalletLedgerEntry::query()->where('package_purchase_id', $purchase->id)->count());
+
+        $this->app->instance(\App\Services\WalletLedgerPoster::class, new \App\Services\WalletLedgerPoster);
+        $this->app->forgetInstance(\App\Services\GlobalLevelIncomeRecoveryActions::class);
+        $actions = app(\App\Services\GlobalLevelIncomeRecoveryActions::class);
+        $posted = $actions->postMissedIncome(
+            $admin,
+            '2026-10-10',
+            \App\Services\GlobalLevelIncomeRecoveryActions::POSTING_CONFIRM,
+            $fresh['preview_fingerprint']
+        );
+        $this->assertSame(1, $posted['posted_lines']);
+        $this->assertSame('0.0200', $posted['total_credited']);
+        $this->assertSame('0.0300', $recipient->fresh()->working_wallet_amount);
+        $this->assertSame('0.5000', $recipient->fresh()->roi_wallet_amount);
+        $this->assertSame(1, DB::table('package_roi_accruals')->count());
+        $this->assertSame(1, WalletLedgerEntry::query()->where('wallet', 'roi')->count());
+        $this->assertSame(2, PackageLevelAccrual::query()
+            ->where('package_purchase_id', $purchase->id)
+            ->whereDate('business_date', '2026-10-10')
+            ->count());
+        $this->assertSame(1, PackageLevelAccrual::query()
+            ->where('package_purchase_id', $purchase->id)
+            ->where('reference', 'like', 'PLVL-REM-%')
+            ->count());
+
+        $reconciled = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-10');
+        $reconciledLine = collect($reconciled['recovery_lines'])
+            ->firstWhere('source_purchase_id', (int) $purchase->id);
+        $this->assertSame('matched', $reconciledLine['credit_reconciliation']);
+        $this->assertSame('0.0300', $reconciledLine['already_credited']);
+        $this->assertSame('0.0000', $reconciledLine['unpaid_difference']);
+        $this->assertSame('0.0000', $reconciled['existing_credits']['package_accrual_minus_wallet_ledger_difference']);
+        $this->assertSame('0.0000', $reconciled['existing_credits']['legacy_transaction_minus_wallet_ledger_difference']);
+        $replay = $actions->postMissedIncome(
+            $admin,
+            '2026-10-10',
+            \App\Services\GlobalLevelIncomeRecoveryActions::POSTING_CONFIRM,
+            $reconciled['preview_fingerprint']
+        );
+        $this->assertSame(0, $replay['posted_lines']);
+        $this->assertSame('0.0000', $replay['total_credited']);
+        $this->assertSame(2, PackageLevelAccrual::query()
+            ->where('package_purchase_id', $purchase->id)
+            ->count());
+        $this->assertSame(2, WalletLedgerEntry::query()
+            ->where('package_purchase_id', $purchase->id)
+            ->count());
+
+        $scheduler = app(\App\Services\PackageIncomeAccrual::class)->preview('2026-10-11');
+        $futureLine = collect($scheduler['commissions'])
+            ->firstWhere('purchase_id', (string) $purchase->id);
+        $this->assertNotNull($futureLine, json_encode($scheduler['skipped']));
+        $this->assertSame('0.0300', $futureLine['amount']);
+        $this->assertFalse(collect($scheduler['roi'])
+            ->contains(fn (array $row): bool => $row['purchase_id'] === (string) $purchase->id));
+    }
+
+    public function test_source_package_activation_floor_and_posting_gate_are_respected(): void
+    {
+        config([
+            'deltasupport.package_income.activation_required_packages' => ['DST-TOUR-003'],
+            'deltasupport.package_income.tour_posting_authorized' => true,
+        ]);
+        $packages = $this->seedChartPackages();
+        $this->member('ST666666', 'ST666666', '2026-09-01 00:00:00');
+        $recipient = $this->member('STREC901', 'ST666666', '2026-09-01 00:00:00');
+        $this->approvePurchase($recipient, $packages['DST-ROI-002'], '2026-09-01 10:00:00', '0.2400', 400);
+        $source = $this->member('STSRC901', $recipient->member_id, '2026-09-01 00:00:00');
+        $purchase = $this->approvePurchase(
+            $source,
+            $packages['DST-TOUR-003'],
+            '2026-10-01 10:00:00',
+            '1.2000',
+            400
+        );
+        PackageIncomeActivation::query()->create([
+            'package_code' => 'DST-TOUR-003',
+            'activation_business_date' => '2026-10-12',
+            'activated_at' => '2026-10-12 00:00:00',
+            'activated_by' => 'fixture',
+            'confirm_token' => 'fixture',
+        ]);
+
+        $report = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-13');
+        $dates = collect($report['recovery_lines'])
+            ->where('source_purchase_id', (int) $purchase->id)
+            ->pluck('business_date')
+            ->all();
+        $this->assertSame(['2026-10-12', '2026-10-13'], $dates);
+        $this->assertTrue(collect($report['blocked_records'])->contains(
+            fn (array $row): bool => $row['source_purchase_id'] === (int) $purchase->id
+                && $row['business_date'] === '2026-10-11'
+                && str_contains($row['reason'], 'activation floor')
+        ));
+
+        config(['deltasupport.package_income.tour_posting_authorized' => false]);
+        $closed = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-13');
+        $this->assertSame([], collect($closed['recovery_lines'])
+            ->where('source_purchase_id', (int) $purchase->id)
+            ->all());
+        $this->assertTrue(collect($closed['blocked_records'])->contains(
+            fn (array $row): bool => $row['source_purchase_id'] === (int) $purchase->id
+                && str_contains($row['reason'], 'posting is not authorized')
+        ));
+    }
+
+    public function test_recovery_business_date_locks_exclude_the_daily_scheduler(): void
+    {
+        $locks = app(\App\Services\FinancialBusinessDateLock::class);
+        $recoveryLocks = $locks->acquireForRecovery(['2026-10-10'], 'test global recovery');
+
+        try {
+            try {
+                $locks->acquireForExecution('2026-10-10');
+                $this->fail('The scheduler acquired a date already locked for recovery.');
+            } catch (\RuntimeException $exception) {
+                $this->assertStringContainsString('cannot start', strtolower($exception->getMessage()));
+            }
+        } finally {
+            $locks->releaseAll($recoveryLocks);
+        }
     }
 
     /**
@@ -697,8 +1007,8 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
                     'price_usd' => $chart['price'],
                     'denomination' => 'USDT',
                     'package_type' => Package::TYPE_TOUR_ROI,
-                    'roi_eligible' => true,
-                    'auto_roi_enabled' => true,
+                    'roi_eligible' => $chart['has_daily_roi'],
+                    'auto_roi_enabled' => $chart['has_daily_roi'],
                     'level_commission_eligible' => true,
                     'is_active' => true,
                     'income_source' => Package::INCOME_SOURCE_LEGACY,

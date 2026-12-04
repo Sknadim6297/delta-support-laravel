@@ -82,7 +82,8 @@
                         <th>Package</th>
                         <th class="ds-money">Stored price</th>
                         <th>Approved</th>
-                        <th>First date</th>
+                        <th>First ROI</th>
+                        <th>First commission</th>
                         <th>Last ROI</th>
                         <th>Last commission</th>
                         <th>ROI days</th>
@@ -99,7 +100,8 @@
                         <td>{{ $row['package_name'] }}</td>
                         <td class="ds-money">{{ $row['purchase_price'] }} {{ $row['currency'] }}</td>
                         <td>{{ $row['approval_date'] ?: 'Not stored' }}</td>
-                        <td>{{ $row['first_income_date'] ?: 'Not stored' }}</td>
+                        <td>{{ $row['first_roi_date'] ?: 'Not stored' }}</td>
+                        <td>{{ $row['first_commission_date'] ?: 'Not stored' }}</td>
                         <td>{{ $row['last_roi_date'] ?: 'Not stored' }}</td>
                         <td>{{ $row['last_commission_date'] ?: 'Not stored' }}</td>
                         <td>{{ $row['roi_elapsed_days'] }} elapsed, {{ $row['roi_credited_days'] }} credited, {{ $row['roi_missing_days'] }} missing</td>
@@ -109,7 +111,7 @@
                         <td>{{ $row['blockers'] === [] ? 'None' : implode(' ', $row['blockers']) }}</td>
                     </tr>
                 @empty
-                    <tr><td class="ds-empty-cell" colspan="12">No package purchases are stored.</td></tr>
+                    <tr><td class="ds-empty-cell" colspan="13">No package purchases are stored.</td></tr>
                 @endforelse
                 </tbody>
             </table>

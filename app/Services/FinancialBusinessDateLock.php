@@ -154,6 +154,52 @@ class FinancialBusinessDateLock
     }
 
     /**
+     * Serialize global recovery with scheduler runs, plan attachment, and each
+     * affected financial business date.
+     *
+     * @param  list<string>  $businessDates
+     * @return list<Lock>
+     *
+     * @throws RuntimeException
+     */
+    public function acquireForRecovery(array $businessDates, string $action): array
+    {
+        $dates = array_values(array_unique(array_filter(array_map(
+            static fn ($date): string => is_string($date) ? trim($date) : '',
+            $businessDates
+        ))));
+        sort($dates);
+
+        $locks = [];
+        try {
+            $ruleGuard = $this->makeRuleGuard();
+            if (! $ruleGuard->get()) {
+                throw new RuntimeException('Cannot '.$action.' while a financial run or rule mutation is active.');
+            }
+            $locks[] = $ruleGuard;
+
+            $planGuard = $this->makePackagePlanGuard();
+            if (! $planGuard->get()) {
+                throw new RuntimeException('Cannot '.$action.' while package plan attachment or approval is active.');
+            }
+            $locks[] = $planGuard;
+
+            foreach ($dates as $date) {
+                $dateLock = $this->make($date);
+                if (! $dateLock->get()) {
+                    throw new RuntimeException('Cannot '.$action.' while financial business date '.$date.' is active.');
+                }
+                $locks[] = $dateLock;
+            }
+        } catch (Throwable $exception) {
+            $this->releaseAll($locks);
+            throw $exception;
+        }
+
+        return $locks;
+    }
+
+    /**
      * @param  list<string>  $businessDates
      * @return list<Lock>
      *

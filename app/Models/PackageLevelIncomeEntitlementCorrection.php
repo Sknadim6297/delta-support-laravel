@@ -13,6 +13,8 @@ class PackageLevelIncomeEntitlementCorrection extends Model
         'package_code',
         'commission_pool',
         'commission_days',
+        'effective_first_accrual_date',
+        'recovery_class',
         'original_term_commission_base',
         'original_term_commission_days',
         'original_plan_version_id',
@@ -24,6 +26,8 @@ class PackageLevelIncomeEntitlementCorrection extends Model
     protected $casts = [
         'commission_pool' => 'decimal:4',
         'commission_days' => 'integer',
+        'effective_first_accrual_date' => 'date',
+        'recovery_class' => 'string',
         'original_term_commission_days' => 'integer',
         'original_plan_version_id' => 'integer',
     ];

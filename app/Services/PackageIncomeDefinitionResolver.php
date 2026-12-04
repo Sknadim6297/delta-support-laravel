@@ -149,10 +149,6 @@ class PackageIncomeDefinitionResolver
 
         // Audited ROI overlays may restore entitlement when term ROI fields were null.
         $definition = $this->applyRoiEntitlementCorrection($purchase, $definition, $businessDate);
-        if ($definition === null) {
-            return null;
-        }
-
         return $this->applyLevelIncomeEntitlementCorrection($purchase, $definition);
     }
 
@@ -224,10 +220,10 @@ class PackageIncomeDefinitionResolver
     /**
      * Overlay audited Level Income entitlement corrections without rewriting term rows.
      *
-     * @param  array<string, mixed>  $definition
+     * @param  array<string, mixed>|null  $definition
      * @return array<string, mixed>
      */
-    private function applyLevelIncomeEntitlementCorrection(PackagePurchase $purchase, array $definition): array
+    private function applyLevelIncomeEntitlementCorrection(PackagePurchase $purchase, ?array $definition): ?array
     {
         if (! Schema::hasTable('package_level_income_entitlement_corrections')) {
             return $definition;
@@ -240,9 +236,23 @@ class PackageIncomeDefinitionResolver
             return $definition;
         }
 
+        $definition ??= [
+            'roi_daily' => null,
+            'roi_days' => null,
+            'commission_pool' => null,
+            'commission_days' => null,
+            'package_plan_version_id' => $purchase->package_plan_version_id,
+            'commission_only' => true,
+        ];
         $definition['commission_pool'] = bcadd((string) $correction->commission_pool, '0', 4);
         $definition['commission_days'] = (int) $correction->commission_days;
         $definition['level_income_corrected'] = true;
+        if (Schema::hasColumn('package_level_income_entitlement_corrections', 'effective_first_accrual_date')) {
+            $definition['level_income_first_accrual_date'] = $correction->effective_first_accrual_date?->toDateString();
+        }
+        if (Schema::hasColumn('package_level_income_entitlement_corrections', 'recovery_class')) {
+            $definition['level_income_recovery_class'] = (string) $correction->recovery_class;
+        }
         if (empty($definition['roi_entitlement_corrected'])) {
             $definition['source'] = self::SOURCE_ENTITLEMENT_CORRECTION;
         }

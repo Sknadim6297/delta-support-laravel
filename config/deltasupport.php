@@ -257,6 +257,19 @@ return [
         'notes' => 'Proposed initial configuration only — not a permanent hardcoded restriction. Admin may publish other authorized prices/ROI/caps via Package Management. Wait days for chart plans: 9 (legacy global wait remains 10). Accrual dailies: Silver 0.1111, Gold 0.2500, Premium 1.4286, VIP 3.3333, Diamond 17.5439. Display dailies remain marketing illustrations (0.11 / 0.25 / 1.43 / 3.33 / 17.54). Future Level Income (seven_package_level_income_v1): Silver 0.1200, Gold 0.2400, Premium NEW 1.2000, VIP 2.4000, Diamond 12.0000, Share50 0.1200, Share10 0.0250 day-index balanced 4dp ×400 (exact level %). Historical Premium legacy config remains 2.4000. Share maturity settlement remains unauthorized.',
     ],
 
+    'global_level_income_recovery' => [
+        'entitlement_correction_authorized' => filter_var(
+            env('DELTASUPPORT_GLOBAL_LEVEL_INCOME_CORRECTION_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        'posting_authorized' => filter_var(
+            env('DELTASUPPORT_GLOBAL_LEVEL_INCOME_RECOVERY_POSTING_AUTHORIZED', false),
+            FILTER_VALIDATE_BOOLEAN
+        ),
+        'historical_wait_days' => 9,
+        'commission_days' => 400,
+    ],
+
     /*
     | Original Delta Support Tour & Travels package plan (PROPOSED / inactive).
     | Does not replace package_income.packages. Does not credit wallets.

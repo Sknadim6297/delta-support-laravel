@@ -131,6 +131,23 @@ class PackageIncomePolicy
         return $this->approvalDate($purchase)?->addDays($wait);
     }
 
+    /**
+     * Effective first date for Level Income only. Retroactive Level Income
+     * corrections must never move the immutable ROI start date.
+     *
+     * @param  array<string, mixed>|null  $definition
+     */
+    public function levelIncomeFirstAccrualDate(PackagePurchase $purchase, ?array $definition = null): ?CarbonImmutable
+    {
+        $definition ??= $this->definitionForPurchase($purchase);
+        $override = $definition['level_income_first_accrual_date'] ?? null;
+        if ($override !== null) {
+            return CarbonImmutable::parse($override, $this->businessTimezone())->startOfDay();
+        }
+
+        return $this->firstAccrualDate($purchase);
+    }
+
     public function businessTimezone(): string
     {
         return (string) config('deltasupport.package_income.timezone', 'Asia/Kolkata');
@@ -190,7 +207,7 @@ class PackageIncomePolicy
         $rate = app(LevelIncomeRuleResolver::class)->rateForLevelForPurchase($purchase, $businessDate, $level);
 
         if ((string) $purchase->package_code === \App\Support\SevenPackageLevelIncome::SHARE_10_CODE) {
-            $first = $this->firstAccrualDate($purchase);
+            $first = $this->levelIncomeFirstAccrualDate($purchase);
             if ($first === null) {
                 return null;
             }

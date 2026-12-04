@@ -645,7 +645,7 @@ class PackageIncomeAccrual
         }
 
         $allowedFirst = $this->activation->firstAllowedIncomeDate($purchase, $this->policy);
-        if ($allowedFirst === null || $date->lessThan($allowedFirst)) {
+        if ($allowedFirst === null) {
             return;
         }
 
@@ -653,6 +653,7 @@ class PackageIncomeAccrual
         $autoRoiAllows = $package !== null && $this->autoRoi->allowsScheduledRoi($package);
 
         if ($autoRoiAllows
+            && ! $date->lessThan($allowedFirst)
             && $this->policy->roiEligible($purchase, $package)
             && $this->policy->withinWindow($date, $originalFirst, $definition['roi_days'])) {
             $existingForDate = PackageRoiAccrual::query()
@@ -697,6 +698,7 @@ class PackageIncomeAccrual
         } elseif ($this->policy->roiEligible($purchase, $package)
             && $package !== null
             && ! $autoRoiAllows
+            && ! $date->lessThan($allowedFirst)
             && $this->policy->withinWindow($date, $originalFirst, $definition['roi_days'])) {
             $skipped[] = $purchase->package_code.' Auto ROI is OFF for this package.';
         }
@@ -708,7 +710,21 @@ class PackageIncomeAccrual
 
             return;
         }
-        if (! $this->policy->withinWindow($date, $originalFirst, (int) $definition['commission_days'])) {
+        $levelFirst = $this->policy->levelIncomeFirstAccrualDate($purchase, $definition);
+        $levelAllowedFirst = $levelFirst;
+        if ($this->activation->requiresActivation($purchase->package_code)) {
+            $activationDate = $this->activation->activationBusinessDate($purchase->package_code);
+            if ($activationDate === null) {
+                return;
+            }
+            if ($levelAllowedFirst === null || $activationDate->greaterThan($levelAllowedFirst)) {
+                $levelAllowedFirst = $activationDate;
+            }
+        }
+        if ($levelFirst === null
+            || $levelAllowedFirst === null
+            || $date->lessThan($levelAllowedFirst)
+            || ! $this->policy->withinWindow($date, $levelFirst, (int) $definition['commission_days'])) {
             return;
         }
 

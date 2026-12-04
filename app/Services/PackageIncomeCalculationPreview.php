@@ -107,16 +107,17 @@ class PackageIncomeCalculationPreview
      */
     private function purchaseRow(?Member $member, PackagePurchase $purchase, ?Package $package, CarbonImmutable $date, ?array $roiPlan, Collection $commissionPlan, string $roiCredited, string $levelCredited, bool $roiOnDate, Collection $levelOnDate): array
     {
-        $definition = $this->policy->definition((string) $purchase->package_code);
+        $definition = $this->policy->definitionForPurchase($purchase, $date->toDateString());
         $first = $this->policy->firstAccrualDate($purchase);
+        $levelFirst = $this->policy->levelIncomeFirstAccrualDate($purchase, $definition);
         $roiDays = $definition['roi_days'] ?? 0;
         $commissionDays = $definition['commission_days'] ?? null;
         $roiEligible = $this->policy->roiEligible($purchase, $package);
         $levelEligible = $this->policy->levelSourceEligible($purchase, $package);
         $lastRoi = ($roiEligible && $first) ? $this->policy->lastAccrualDate($first, $roiDays) : null;
-        $lastCommission = ($levelEligible && $first && $commissionDays) ? $this->policy->lastAccrualDate($first, (int) $commissionDays) : null;
+        $lastCommission = ($levelEligible && $levelFirst && $commissionDays) ? $this->policy->lastAccrualDate($levelFirst, (int) $commissionDays) : null;
         $roiWindow = $roiEligible && $first && $lastRoi && $this->policy->withinWindow($date, $first, $roiDays);
-        $commissionWindow = $levelEligible && $first && $lastCommission && $commissionDays && $this->policy->withinWindow($date, $first, (int) $commissionDays);
+        $commissionWindow = $levelEligible && $levelFirst && $lastCommission && $commissionDays && $this->policy->withinWindow($date, $levelFirst, (int) $commissionDays);
         $labels = [];
         $reasons = [];
 
@@ -133,12 +134,20 @@ class PackageIncomeCalculationPreview
             $reasons[] = 'This package is not eligible for ROI or level commission.';
         }
 
-        if (($roiEligible || $levelEligible) && $definition !== null && $first === null && $purchase->status === PackagePurchase::APPROVED) {
+        if ((($roiEligible && $first === null) || ($levelEligible && $levelFirst === null))
+            && $definition !== null
+            && $purchase->status === PackagePurchase::APPROVED) {
             $labels[] = 'Not yet eligible';
             $reasons[] = 'An approval business date is not stored, so no income date exists.';
-        } elseif (($roiEligible || $levelEligible) && $first && $date->lessThan($first)) {
-            $labels[] = 'Not yet eligible';
-            $reasons[] = 'The first income date is '.$first->toDateString().'.';
+        } else {
+            if ($roiEligible && $first && $date->lessThan($first)) {
+                $labels[] = 'Not yet eligible';
+                $reasons[] = 'ROI first becomes eligible on '.$first->toDateString().'.';
+            }
+            if ($levelEligible && $levelFirst && $date->lessThan($levelFirst)) {
+                $labels[] = 'Not yet eligible';
+                $reasons[] = 'Level Income first becomes eligible on '.$levelFirst->toDateString().'.';
+            }
         }
 
         if ($roiWindow && $roiPlan !== null) {
@@ -171,7 +180,7 @@ class PackageIncomeCalculationPreview
                 $labels[] = 'Blocked by ineligible sponsor';
                 $reasons[] = 'No sponsor level was available.';
             }
-        } elseif ($levelEligible && $first && $lastCommission && $date->greaterThan($lastCommission)) {
+        } elseif ($levelEligible && $levelFirst && $lastCommission && $date->greaterThan($lastCommission)) {
             $labels[] = 'Past the payout duration';
             $reasons[] = 'Commission ended on '.$lastCommission->toDateString().'.';
         }
@@ -200,7 +209,7 @@ class PackageIncomeCalculationPreview
             'approval_at' => $purchase->reviewed_at?->timezone(config('deltasupport.package_income.timezone'))->format('d M Y, H:i') ?? 'Not stored',
             'first_roi_date' => ($roiEligible && $first) ? $first->toDateString() : 'Not stored',
             'last_roi_date' => $lastRoi?->toDateString() ?? 'Not stored',
-            'first_commission_date' => ($levelEligible && $first) ? $first->toDateString() : 'Not stored',
+            'first_commission_date' => ($levelEligible && $levelFirst) ? $levelFirst->toDateString() : 'Not stored',
             'last_commission_date' => $lastCommission?->toDateString() ?? 'Not stored',
             'business_date' => $date->toDateString(),
             'daily_roi' => $dailyRoi,

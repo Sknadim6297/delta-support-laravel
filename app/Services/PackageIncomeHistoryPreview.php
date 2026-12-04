@@ -46,16 +46,17 @@ class PackageIncomeHistoryPreview
      */
     private function row(PackagePurchase $purchase, ?Package $package, CarbonImmutable $asOf): array
     {
-        $definition = $this->policy->definition($purchase->package_code);
+        $definition = $this->policy->definitionForPurchase($purchase, $asOf->toDateString());
         $first = $this->policy->firstAccrualDate($purchase);
+        $levelFirst = $this->policy->levelIncomeFirstAccrualDate($purchase, $definition);
         $roiDays = $definition['roi_days'] ?? 0;
         $commissionDays = $definition['commission_days'] ?? null;
         $roiEligible = $this->policy->roiEligible($purchase, $package);
         $levelEligible = $this->policy->levelSourceEligible($purchase, $package);
         $lastRoi = ($roiEligible && $first) ? $this->policy->lastAccrualDate($first, $roiDays) : null;
-        $lastCommission = ($levelEligible && $first && $commissionDays) ? $this->policy->lastAccrualDate($first, (int) $commissionDays) : null;
+        $lastCommission = ($levelEligible && $levelFirst && $commissionDays) ? $this->policy->lastAccrualDate($levelFirst, (int) $commissionDays) : null;
         $roiElapsed = ($roiEligible && $first && $lastRoi) ? $this->elapsed($asOf, $first, $lastRoi) : 0;
-        $commissionElapsed = ($levelEligible && $first && $lastCommission) ? $this->elapsed($asOf, $first, $lastCommission) : 0;
+        $commissionElapsed = ($levelEligible && $levelFirst && $lastCommission) ? $this->elapsed($asOf, $levelFirst, $lastCommission) : 0;
         $roiCreditedDays = PackageRoiAccrual::query()->where('package_purchase_id', $purchase->id)->count();
         $commissionCreditedDays = (int) PackageLevelAccrual::query()
             ->where('package_purchase_id', $purchase->id)
@@ -75,7 +76,11 @@ class PackageIncomeHistoryPreview
             'purchase_price' => bcadd((string) $purchase->price_usd, '0', 4),
             'currency' => (string) ($purchase->denomination ?: ''),
             'approval_date' => $this->policy->approvalDate($purchase)?->toDateString(),
-            'first_income_date' => ($roiEligible || $levelEligible) ? $first?->toDateString() : null,
+            'first_income_date' => $roiEligible
+                ? $first?->toDateString()
+                : ($levelEligible ? $levelFirst?->toDateString() : null),
+            'first_roi_date' => $roiEligible ? $first?->toDateString() : null,
+            'first_commission_date' => $levelEligible ? $levelFirst?->toDateString() : null,
             'last_roi_date' => $lastRoi?->toDateString(),
             'last_commission_date' => $lastCommission?->toDateString(),
             'roi_elapsed_days' => $roiElapsed,

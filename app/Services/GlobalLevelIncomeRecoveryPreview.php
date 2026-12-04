@@ -83,6 +83,7 @@ class GlobalLevelIncomeRecoveryPreview
     public function __construct(
         private readonly LevelIncomeRuleResolver $rules,
         private readonly LevelIncomeDirectQualification $qualification,
+        private readonly PackageIncomeActivationGate $activation,
     ) {
     }
 
@@ -109,6 +110,7 @@ class GlobalLevelIncomeRecoveryPreview
             'approved_purchases_audited' => count($this->purchases),
             'valid_original_entitlements' => 0,
             'missing_original_entitlements' => 0,
+            'retroactive_entitlement_corrections' => 0,
             'purchases_with_existing_corrections' => count($this->corrections),
             'package_identity_correction_rows' => count($this->packageIdentityCorrections),
             'package_level_accrual_rows' => $this->accrualCount(),
@@ -142,11 +144,23 @@ class GlobalLevelIncomeRecoveryPreview
                 && ! (bool) ($this->packagesById[(int) $purchase->package_id]?->level_commission_eligible ?? false)) {
                 $purchaseBlocked[] = 'Source package is not Level Income eligible under its preserved purchase policy.';
             }
+            if ($this->activation->requiresActivation((string) $purchase->package_code)) {
+                if ($this->activation->activationBusinessDate((string) $purchase->package_code) === null) {
+                    $purchaseBlocked[] = 'Source package requires an activation business date; historical Level Income is fail-closed.';
+                }
+                if (! $this->activation->tourPostingAuthorized()) {
+                    $purchaseBlocked[] = $this->activation->tourPostingAuthorizationMessage();
+                }
+            }
 
-            if ($entitlement['kind'] === 'original') {
+            if ($entitlement['kind'] === 'original'
+                && ($entitlement['recovery_class'] ?? 'originally_authorized') !== 'retroactive_policy') {
                 $summary['valid_original_entitlements']++;
-            } elseif ($entitlement['kind'] === 'missing') {
+            } elseif ($entitlement['kind'] === 'missing' || ($entitlement['origin_kind'] ?? null) === 'missing') {
                 $summary['missing_original_entitlements']++;
+            }
+            if (($entitlement['recovery_class'] ?? null) === 'retroactive_policy') {
+                $summary['retroactive_entitlement_corrections']++;
             }
             $poolIdentity = $identity['identity'];
             $packageCode = $purchase->package_code ?: '(blank)';
@@ -159,21 +173,29 @@ class GlobalLevelIncomeRecoveryPreview
                 'package_identity' => $poolIdentity,
                 'purchase_price' => bcadd((string) $purchase->price_usd, '0', 4),
                 'approval_timestamp' => $purchase->reviewed_at?->timezone($this->timezone())->toIso8601String(),
-                'original_entitlement' => $entitlement['kind'],
+                'original_entitlement' => $entitlement['origin_kind'] ?? $entitlement['kind'],
                 'original_entitlement_resolution' => $entitlement['resolution_basis'] ?? null,
                 'entitlement_warning' => $entitlement['warning'] ?? null,
-                'original_pool' => $entitlement['pool'],
-                'original_days' => $entitlement['days'],
-                'original_first_accrual_date' => $entitlement['first_date'],
+                'original_pool' => ($entitlement['origin_kind'] ?? $entitlement['kind']) === 'missing'
+                    ? null
+                    : $entitlement['pool'],
+                'original_days' => ($entitlement['origin_kind'] ?? $entitlement['kind']) === 'missing'
+                    ? null
+                    : $entitlement['days'],
+                'original_first_accrual_date' => $entitlement['original_first_date'] ?? $entitlement['first_date'],
                 'historical_wait_days' => $this->waitDays($purchase),
                 'approval_based_first_accrual_date' => $this->proposedRetroactiveFirstDate($purchase),
                 'first_accrual_date_validation' => $this->firstAccrualDateValidation($purchase),
+                'effective_level_income_first_accrual_date' => $entitlement['first_date'],
+                'entitlement_correction_class' => $entitlement['recovery_class'] ?? null,
                 'proposed_retroactive_first_accrual_date' => $entitlement['kind'] === 'missing'
                     ? $this->proposedRetroactiveFirstDate($purchase)
                     : null,
                 'proposed_chart_pool' => $identity['chart']['commission_pool'] ?? null,
                 'proposed_chart_days' => $identity['chart']['commission_days'] ?? null,
                 'original_vs_chart' => $this->entitlementChartComparison($entitlement, $identity['chart']),
+                'effective_commission_pool' => $entitlement['pool'],
+                'effective_commission_days' => $entitlement['days'],
                 'identity_warning' => $identity['identity_warning'] ?? null,
                 'identity_evidence' => $identity['identity_evidence'] ?? null,
                 'blocked_reasons' => $purchaseBlocked,
@@ -194,13 +216,16 @@ class GlobalLevelIncomeRecoveryPreview
             }
 
             if ($entitlement['kind'] === 'original') {
+                $entitlementClass = ($entitlement['recovery_class'] ?? 'originally_authorized') === 'retroactive_policy'
+                    ? 'retroactive_policy'
+                    : 'originally_authorized';
                 $this->previewEntitlement(
                     $purchase,
                     $poolIdentity,
                     $entitlement['pool'],
                     $entitlement['days'],
                     $entitlement['first_date'],
-                    'originally_authorized',
+                    $entitlementClass,
                     $asOfDate,
                     $lineTotals,
                     $packageTotals[$poolIdentity],
@@ -259,7 +284,8 @@ class GlobalLevelIncomeRecoveryPreview
         $summary['entitlement_warnings'] = count($warnings);
         $summary['purchases_requiring_correction'] = count(array_filter(
             $purchaseRows,
-            fn (array $row): bool => $row['original_entitlement'] !== 'original'
+            fn (array $row): bool => ($row['original_entitlement_resolution'] !== 'existing_entitlement_correction'
+                    && $row['original_entitlement'] !== 'original')
                 || $row['blocked_reasons'] !== []
         ));
 
@@ -291,9 +317,26 @@ class GlobalLevelIncomeRecoveryPreview
                 ];
         }
 
+        $fingerprintPayload = [
+            'as_of' => $asOfDate,
+            'source_counts' => $summary,
+            'purchases' => $purchaseRows,
+            'recovery_lines' => $recoveryLines,
+            'blocked_records' => $blocked,
+            'totals' => $totals,
+            'existing_credits' => [
+                'package_accrual_amount' => $this->sumAccruedAmounts(),
+                'working_wallet_ledger_amount' => $this->sumLedgerCredits(),
+                'legacy_commission_amount' => $this->sumLegacyAmounts(),
+                'legacy_working_wallet_ledger_amount' => $this->sumLegacyLedgerCredits(),
+            ],
+        ];
+        $previewFingerprint = hash('sha256', json_encode($fingerprintPayload, JSON_THROW_ON_ERROR));
+
         return [
             'mutates' => false,
             'as_of' => $asOfDate,
+            'preview_fingerprint' => $previewFingerprint,
             'timezone' => (string) config('deltasupport.package_income.timezone', 'Asia/Kolkata'),
             'source_counts' => $summary,
             'entitlement_corrections_available' => Schema::hasTable('package_level_income_entitlement_corrections'),
@@ -311,7 +354,7 @@ class GlobalLevelIncomeRecoveryPreview
             'warnings' => $warnings,
             'totals' => $totals,
             'existing_credit_reconciliation' => $creditReconciliation + [
-                'note' => 'Matched requires a single accrued package record and a single exact Working Wallet credit for the same purchase, recipient, level, business date, and amount. Other amount columns remain separate so accruals and ledger credits are not double-counted.',
+                'note' => 'Matched requires one exact normal accrual/credit pair, or one normal pair plus one exact PLVL-REM difference-adjustment pair, for the same purchase, recipient, level, and business date. Duplicate base rows, duplicate adjustments, or unmatched references remain blocked.',
             ],
             'existing_credits' => [
                 'package_level_accrual_amount' => $this->sumAccruedAmounts(),
@@ -722,7 +765,13 @@ class GlobalLevelIncomeRecoveryPreview
                 'kind' => 'original',
                 'pool' => bcadd((string) $correction->commission_pool, '0', 4),
                 'days' => (int) $correction->commission_days,
-                'first_date' => $this->firstAccrualDate($purchase),
+                'first_date' => $correction->effective_first_accrual_date?->toDateString()
+                    ?? $this->firstAccrualDate($purchase),
+                'original_first_date' => $this->firstAccrualDate($purchase),
+                'recovery_class' => (string) ($correction->recovery_class ?: 'originally_authorized'),
+                'origin_kind' => (string) ($correction->recovery_class ?: 'originally_authorized') === 'retroactive_policy'
+                    ? 'missing'
+                    : 'original',
                 'resolution_basis' => 'existing_entitlement_correction',
                 'blocked_reason' => null,
             ];
@@ -819,6 +868,7 @@ class GlobalLevelIncomeRecoveryPreview
             'pool' => null,
             'days' => null,
             'first_date' => null,
+            'original_first_date' => $this->firstAccrualDate($purchase),
             'blocked_reason' => null,
         ];
     }
@@ -829,7 +879,9 @@ class GlobalLevelIncomeRecoveryPreview
         if ($term?->first_accrual_date !== null) {
             return CarbonImmutable::parse($term->first_accrual_date, $this->timezone())->toDateString();
         }
-        return $this->proposedRetroactiveFirstDate($purchase);
+        $approved = $this->approvalDate($purchase);
+
+        return $approved?->addDays($this->waitDays($purchase))->toDateString();
     }
 
     private function proposedRetroactiveFirstDate(PackagePurchase $purchase): ?string
@@ -838,7 +890,7 @@ class GlobalLevelIncomeRecoveryPreview
         if ($approved === null) {
             return null;
         }
-        return $approved->addDays($this->waitDays($purchase))->toDateString();
+        return $approved->addDays((int) config('deltasupport.global_level_income_recovery.historical_wait_days', 9))->toDateString();
     }
 
     private function waitDays(PackagePurchase $purchase): int
@@ -861,7 +913,7 @@ class GlobalLevelIncomeRecoveryPreview
             return 'derived_from_approval_timestamp_and_wait_days';
         }
         $storedDate = CarbonImmutable::parse($stored, $this->timezone())->toDateString();
-        $derivedDate = $this->proposedRetroactiveFirstDate($purchase);
+        $derivedDate = $this->firstAccrualDate($purchase);
 
         return $storedDate === $derivedDate
             ? 'snapshot_matches_approval_timestamp_and_wait_days'
@@ -930,6 +982,21 @@ class GlobalLevelIncomeRecoveryPreview
 
         for ($date = $first; $date->lessThanOrEqualTo($end); $date = $date->addDay()) {
             $businessDate = $date->toDateString();
+            if ($this->activation->requiresActivation((string) $purchase->package_code)) {
+                $activationDate = $this->activation->activationBusinessDate((string) $purchase->package_code);
+                if ($activationDate === null) {
+                    return;
+                }
+                if ($date->lessThan($activationDate)) {
+                    $blocked[] = [
+                        'source_purchase_id' => (int) $purchase->id,
+                        'source_member_id' => (string) $purchase->member_id,
+                        'business_date' => $businessDate,
+                        'reason' => 'Package source activation floor was not reached; this scheduled business date is intentionally excluded.',
+                    ];
+                    continue;
+                }
+            }
             $dayIndex = (int) $first->diffInDays($date);
             $chain = $this->sponsorChain((string) $purchase->member_id);
             foreach ($chain['blocked'] as $reason) {
@@ -1039,6 +1106,7 @@ class GlobalLevelIncomeRecoveryPreview
                     'package_identity' => $packageIdentity,
                     'business_date' => $businessDate,
                     'level' => $recipient['level'],
+                    'commission_pool' => bcadd($pool, '0', 4),
                     'entitlement_class' => $entitlementClass,
                     'commission_rate_percentage' => bcadd($rate, '0', 4),
                     'commission_rule_mode' => $ruleContext['mode'],
@@ -1533,7 +1601,19 @@ class GlobalLevelIncomeRecoveryPreview
         $legacyRows = $this->legacyByCandidateLine[$legacyKey] ?? [];
         $accrued = '0.0000';
         $calculated = '0.0000';
+        $baseAccrualRows = [];
+        $adjustmentAccrualRows = [];
         foreach ($accrualRows as $row) {
+            $parsed = $this->packageLevelLineFromReference((string) $row->reference);
+            if ($parsed !== null
+                && $parsed['purchase_id'] === (int) $purchase->id
+                && $parsed['member_id'] === $memberId
+                && $parsed['business_date'] === $businessDate
+                && str_starts_with((string) $row->reference, 'PLVL-REM-')) {
+                $adjustmentAccrualRows[] = $row;
+            } else {
+                $baseAccrualRows[] = $row;
+            }
             if ($row->status === 'accrued') {
                 $accrued = bcadd($accrued, (string) $row->amount, 4);
             } elseif ($row->status === 'calculated') {
@@ -1556,12 +1636,17 @@ class GlobalLevelIncomeRecoveryPreview
         $credited = bccomp($accrued, $ledgerAmount, 4) >= 0 ? $accrued : $ledgerAmount;
         $invalidAccrual = false;
         foreach ($accrualRows as $row) {
+            $parsed = $this->packageLevelLineFromReference((string) $row->reference);
             if ((int) $row->package_purchase_id !== (int) $purchase->id
                 || (string) $row->member_id !== $memberId
                 || (string) $row->from_member_id !== (string) $purchase->member_id
                 || (int) $row->level !== $level
                 || $row->business_date->toDateString() !== $businessDate
                 || (string) $row->package_code !== (string) $purchase->package_code
+                || $parsed === null
+                || $parsed['purchase_id'] !== (int) $purchase->id
+                || $parsed['member_id'] !== $memberId
+                || $parsed['business_date'] !== $businessDate
                 || bccomp((string) $row->amount, '0', 4) <= 0) {
                 $invalidAccrual = true;
                 break;
@@ -1586,13 +1671,34 @@ class GlobalLevelIncomeRecoveryPreview
             }
         }
 
-        $duplicate = count($accrualRows) > 1 || count($ledgerRows) > 1;
-        $exactPair = count($accrualRows) === 1
-            && $accrualRows[0]->status === 'accrued'
-            && count($ledgerRows) === 1
+        $ledgerReferences = [];
+        foreach ($ledgerRows as $row) {
+            $ledgerReferences[(string) $row->reference][] = $row;
+        }
+        $duplicateLedgerReference = collect($ledgerReferences)->contains(
+            static fn (array $rows): bool => count($rows) > 1
+        );
+        $duplicate = count($baseAccrualRows) > 1
+            || count($adjustmentAccrualRows) > 1
+            || (count($ledgerRows) > count($accrualRows) && count($ledgerRows) > 1)
+            || $duplicateLedgerReference;
+        $exactPair = $accrualRows !== []
+            && $calculated === '0.0000'
+            && count($accrualRows) === count($ledgerRows)
             && ! $invalidAccrual
             && ! $invalidLedger
             && bccomp($accrued, $ledgerAmount, 4) === 0;
+        if ($exactPair) {
+            foreach ($accrualRows as $row) {
+                $matchingLedger = $ledgerReferences[(string) $row->reference] ?? [];
+                if ($row->status !== 'accrued'
+                    || count($matchingLedger) !== 1
+                    || bccomp((string) $row->amount, (string) $matchingLedger[0]->amount, 4) !== 0) {
+                    $exactPair = false;
+                    break;
+                }
+            }
+        }
         $evidencePresent = $accrualRows !== [] || $ledgerRows !== [] || $legacyRows !== [];
         $creditClassification = $duplicate
             ? 'duplicate'
@@ -1620,8 +1726,8 @@ class GlobalLevelIncomeRecoveryPreview
             $blockedReason = 'Working Wallet credit exists without a matching accrued package Level Income record.';
         } elseif ($accrued !== '0.0000' && bccomp($accrued, $ledgerAmount, 4) !== 0) {
             $blockedReason = 'Accrued package amount does not reconcile to matching Working Wallet ledger credits.';
-        } elseif ($calculated !== '0.0000' && bccomp($calculated, $expected, 4) !== 0) {
-            $blockedReason = 'Calculated package accrual amount differs from the applicable entitlement.';
+        } elseif ($calculated !== '0.0000') {
+            $blockedReason = 'A calculated but unposted package accrual exists; reconcile it before recovery posting.';
         } elseif (bccomp($credited, $expected, 4) === 1) {
             $blockedReason = 'Existing credits exceed the applicable expected commission; no debit or recovery is proposed.';
         }
@@ -2238,6 +2344,9 @@ class GlobalLevelIncomeRecoveryPreview
      */
     private function entitlementChartComparison(array $entitlement, ?array $chart): string
     {
+        if (($entitlement['recovery_class'] ?? null) === 'retroactive_policy') {
+            return 'retroactive_policy_overlay';
+        }
         if ($entitlement['kind'] !== 'original' || $chart === null) {
             return 'not_comparable';
         }
