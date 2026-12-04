@@ -9,6 +9,7 @@ use App\Models\Package;
 use App\Models\PackageIncomeTerm;
 use App\Models\PackageLevelAccrual;
 use App\Models\PackageLevelIncomeEntitlementCorrection;
+use App\Models\PackagePlanVersion;
 use App\Models\PackagePurchase;
 use App\Models\WalletLedgerEntry;
 use App\Support\SevenPackageLevelIncome;
@@ -113,14 +114,108 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
         );
         $misclassifiedPremiumRow = collect($report['purchases'])
             ->firstWhere('source_purchase_id', (int) $misclassifiedPremiumPurchase->id);
-        $this->assertSame('1.2000', $misclassifiedPremiumRow['original_pool']);
-        $this->assertNotEmpty($misclassifiedPremiumRow['blocked_reasons']);
-        $this->assertSame([], collect($report['recovery_lines'])
-            ->where('source_purchase_id', (int) $misclassifiedPremiumPurchase->id)
-            ->all());
+        $this->assertSame('2.4000', $misclassifiedPremiumRow['original_pool']);
+        $this->assertSame(400, $misclassifiedPremiumRow['original_days']);
+        $this->assertNotEmpty($misclassifiedPremiumRow['entitlement_warning']);
+        $this->assertSame('0.6000', collect($report['recovery_lines'])
+            ->firstWhere('source_purchase_id', (int) $misclassifiedPremiumPurchase->id)['expected_commission']);
         $this->assertFalse($report['mutates']);
         $this->assertSame(0, WalletLedgerEntry::query()->count());
         $this->assertSame(0, PackageLevelAccrual::query()->count());
+    }
+
+    public function test_premium_entitlements_reconcile_normal_and_prem_reference_formats(): void
+    {
+        $packages = $this->seedChartPackages();
+        $this->member('ST666666', 'ST666666', '2026-09-01 00:00:00');
+        $recipient = $this->member('STREC010', 'ST666666', '2026-09-01 00:00:00');
+        $this->approvePurchase($recipient, $packages['DST-ROI-002'], '2026-09-01 10:00:00', '0.2400', 400);
+        $misidentifiedPlan = PackagePlanVersion::query()->create([
+            'package_id' => $packages['DST-TOUR-003']->id,
+            'version_number' => 1,
+            'status' => PackagePlanVersion::STATUS_PUBLISHED,
+            'commission_pool' => '1.2000',
+            'commission_days' => 400,
+            'level_commission_eligible' => true,
+            'wait_days' => 10,
+        ]);
+
+        $cases = [];
+        foreach ([
+            ['STPREM001', '2.4000', 400, 'PLVL', null],
+            ['STPREM002', null, null, 'PLVL-PREM', $misidentifiedPlan],
+        ] as [$memberId, $pool, $days, $prefix, $planVersion]) {
+            $source = $this->member($memberId, $recipient->member_id, '2026-09-01 00:00:00');
+            $purchase = $this->approvePurchase(
+                $source,
+                $packages['DST-TOUR-003'],
+                '2026-10-01 10:00:00',
+                $pool,
+                $days,
+                10,
+                '1000.0000',
+                'PREMIUM $1000',
+                $planVersion
+            );
+            $businessDate = '2026-10-11';
+            $datePart = $prefix === 'PLVL' ? $businessDate : '20261011';
+            $reference = $prefix.'-'.$purchase->id.'-'.$recipient->member_id.'-'.$datePart;
+
+            PackageLevelAccrual::query()->create([
+                'reference' => $reference,
+                'idempotency_key' => (string) Str::uuid(),
+                'package_purchase_id' => $purchase->id,
+                'member_id' => $recipient->member_id,
+                'member_name' => $recipient->member_name,
+                'from_member_id' => $source->member_id,
+                'from_member_name' => $source->member_name,
+                'level' => 1,
+                'package_code' => 'DST-TOUR-003',
+                'package_name' => 'PREMIUM $1000',
+                'business_date' => $businessDate,
+                'pool_amount' => '2.4000',
+                'rate_percentage' => '25.0000',
+                'amount' => '0.6000',
+                'status' => 'accrued',
+            ]);
+            WalletLedgerEntry::query()->create([
+                'wallet' => 'working',
+                'direction' => 'credit',
+                'amount' => '0.6000',
+                'opening_balance' => '0.0000',
+                'closing_balance' => '0.6000',
+                'denomination' => 'USDT',
+                'member_id' => $recipient->member_id,
+                'reference' => $reference,
+                'idempotency_key' => (string) Str::uuid(),
+                'package_purchase_id' => $purchase->id,
+                'actor' => 'fixture',
+                'reason' => 'premium reference format fixture',
+            ]);
+            $cases[] = $purchase;
+        }
+
+        $report = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-11');
+        foreach ($cases as $purchase) {
+            $purchaseRow = collect($report['purchases'])->firstWhere('source_purchase_id', (int) $purchase->id);
+            $line = collect($report['recovery_lines'])->firstWhere('source_purchase_id', (int) $purchase->id);
+            $this->assertSame('historical-premium-1000', $purchaseRow['package_identity']);
+            $this->assertSame('originally_authorized', $line['entitlement_class']);
+            $this->assertSame('verified_historical_premium_identity', $purchaseRow['original_entitlement_resolution']);
+            $this->assertSame('2.4000', $purchaseRow['original_pool']);
+            $this->assertSame(400, $purchaseRow['original_days']);
+            $this->assertSame('0.6000', $line['already_credited']);
+            $this->assertSame('0.0000', $line['unpaid_difference']);
+            $this->assertSame('matched', $line['credit_reconciliation']);
+        }
+
+        $this->assertSame('1.2000', $report['existing_credit_reconciliation']['matched']['verified_matched_credit_amount']);
+        $this->assertSame('1.2000', $report['existing_credit_reconciliation']['matched']['package_accrual_amount']);
+        $this->assertSame('1.2000', $report['existing_credit_reconciliation']['matched']['wallet_ledger_credit_amount']);
+        $this->assertSame(0, $report['existing_credit_reconciliation']['unmatched']['line_count']);
+        $this->assertSame(0, $report['existing_credit_reconciliation']['ambiguous']['line_count']);
+        $this->assertSame(0, $report['existing_credit_reconciliation']['duplicate']['line_count']);
+        $this->assertSame(0, $report['source_counts']['orphaned_wallet_ledger_rows']);
     }
 
     public function test_waiting_period_historical_activation_and_payment_control_are_evaluated_per_business_date(): void
@@ -248,6 +343,7 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
         $mismatch = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-11');
         $mismatchedLine = collect($mismatch['recovery_lines'])->firstWhere('source_purchase_id', (int) $purchase->id);
         $this->assertSame('blocked_for_reconciliation', $mismatchedLine['recovery_status']);
+        $this->assertSame('unmatched', $mismatchedLine['credit_reconciliation']);
         $this->assertSame('0.0000', $mismatchedLine['unpaid_difference']);
 
         $unmatchedReference = 'PLVL-'.$purchase->id.'-'.$recipient->member_id.'-20261012';
@@ -294,7 +390,7 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
         ]);
         foreach ([
             $duplicateReference,
-            'PLVL-REM-'.$purchase->id.'-'.$recipient->member_id.'-20261013',
+            'PLVL-PREM-'.$purchase->id.'-'.$recipient->member_id.'-20261013',
         ] as $referenceForDuplicate) {
             WalletLedgerEntry::query()->create([
                 'wallet' => 'working',
@@ -316,6 +412,7 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
             ->first(fn (array $candidate): bool => $candidate['source_purchase_id'] === (int) $purchase->id
                 && $candidate['business_date'] === '2026-10-13');
         $this->assertSame('blocked_for_reconciliation', $duplicateLine['recovery_status']);
+        $this->assertSame('duplicate', $duplicateLine['credit_reconciliation']);
         $this->assertSame('0.0000', $duplicateLine['unpaid_difference']);
 
         LevelCommissionTransaction::query()->create([
@@ -491,13 +588,15 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
         ?int $days,
         ?int $waitDays = 10,
         ?string $purchasePrice = null,
-        ?string $purchaseName = null
+        ?string $purchaseName = null,
+        ?PackagePlanVersion $planVersion = null
     ): PackagePurchase {
         $purchase = PackagePurchase::query()->create([
             'reference' => 'PUR-'.Str::uuid(),
             'idempotency_key' => (string) Str::uuid(),
             'member_id' => $member->member_id,
             'package_id' => $package->id,
+            'package_plan_version_id' => $planVersion?->id,
             'package_code' => $package->code,
             'package_name' => $purchaseName ?? $package->name,
             'package_type' => $package->package_type,
@@ -515,6 +614,7 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
 
         PackageIncomeTerm::query()->create([
             'package_purchase_id' => $purchase->id,
+            'package_plan_version_id' => $planVersion?->id,
             'reference' => 'PIT-'.Str::uuid(),
             'income_eligible' => true,
             'monthly_amount' => '0.0000',
