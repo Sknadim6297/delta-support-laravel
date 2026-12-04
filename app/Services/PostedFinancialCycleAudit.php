@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\WalletLedgerDirection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use RuntimeException;
@@ -14,6 +15,10 @@ use RuntimeException;
  * (and legacy `wallet`) credits with PROI references. Wallet-versus-ledger
  * gaps are explained from consolidation rows, first-ledger opening balances,
  * and full ledger nets; residual gaps stay unexplained.
+ *
+ * Ledger balance net: credit +, debit/reversal −. Non-moving hold/release
+ * (opening_balance == closing_balance) contribute 0. Inconsistent or
+ * unexpected directions are flagged in evidence, not silently treated as debits.
  */
 class PostedFinancialCycleAudit
 {
@@ -338,9 +343,19 @@ class PostedFinancialCycleAudit
             ->where('idempotency_key', 'consolidate:'.$memberId)
             ->value('id');
 
+        $roiEffect = $consolidation !== null
+            ? $this->ledgerBalanceEffectAfter($memberId, ['roi'], $consolidateLedgerId, $consolidation['created_at'])
+            : $this->ledgerBalanceEffect($memberId, ['roi']);
+        $workingEffect = $consolidation !== null
+            ? $this->ledgerBalanceEffectAfter($memberId, self::WORKING_LEDGER_WALLETS, $consolidateLedgerId, $consolidation['created_at'])
+            : $this->ledgerBalanceEffect($memberId, self::WORKING_LEDGER_WALLETS);
+        $fullRoiEffect = $this->ledgerBalanceEffect($memberId, ['roi']);
+        $fullWorkingEffect = $this->ledgerBalanceEffect($memberId, self::WORKING_LEDGER_WALLETS);
+        $anomalies = array_values(array_merge($roiEffect['anomalies'], $workingEffect['anomalies']));
+
         if ($consolidation !== null) {
-            $roiNet = $this->ledgerNetAfter($memberId, ['roi'], $consolidateLedgerId, $consolidation['created_at']);
-            $workingNet = $this->ledgerNetAfter($memberId, self::WORKING_LEDGER_WALLETS, $consolidateLedgerId, $consolidation['created_at']);
+            $roiNet = $roiEffect['net'];
+            $workingNet = $workingEffect['net'];
             $expectedRoi = $roiNet;
             $expectedWorking = bcadd($consolidation['unified_after'], $workingNet, 4);
             $openingRoi = '0.0000';
@@ -349,8 +364,8 @@ class PostedFinancialCycleAudit
         } else {
             $openingRoi = $this->firstOpeningBalance($memberId, ['roi']);
             $openingWorking = $this->firstOpeningBalance($memberId, self::WORKING_LEDGER_WALLETS);
-            $roiNet = $this->ledgerNet($memberId, ['roi']);
-            $workingNet = $this->ledgerNet($memberId, self::WORKING_LEDGER_WALLETS);
+            $roiNet = $roiEffect['net'];
+            $workingNet = $workingEffect['net'];
             $expectedRoi = bcadd($openingRoi, $roiNet, 4);
             $expectedWorking = bcadd($openingWorking, $workingNet, 4);
             $explanation = [];
@@ -364,10 +379,11 @@ class PostedFinancialCycleAudit
 
         $roiResidual = bcsub($roiWallet, $expectedRoi, 4);
         $workingResidual = bcsub($workingWallet, $expectedWorking, 4);
-        $explained = bccomp($roiResidual, '0', 4) === 0 && bccomp($workingResidual, '0', 4) === 0;
+        $residualClear = bccomp($roiResidual, '0', 4) === 0 && bccomp($workingResidual, '0', 4) === 0;
+        $explained = $residualClear && $anomalies === [];
 
-        $rawRoiGap = bcsub($roiWallet, $this->ledgerNet($memberId, ['roi']), 4);
-        $rawWorkingGap = bcsub($workingWallet, $this->ledgerNet($memberId, self::WORKING_LEDGER_WALLETS), 4);
+        $rawRoiGap = bcsub($roiWallet, $fullRoiEffect['net'], 4);
+        $rawWorkingGap = bcsub($workingWallet, $fullWorkingEffect['net'], 4);
         $naiveMismatch = bccomp($rawRoiGap, '0', 4) !== 0 || bccomp($rawWorkingGap, '0', 4) !== 0;
 
         if ($explained && ! $naiveMismatch) {
@@ -375,19 +391,26 @@ class PostedFinancialCycleAudit
         }
 
         $transfers = $this->transferEvidence($memberId);
+        $failureReasons = [];
+        if (! $residualClear) {
+            $failureReasons[] = 'unexplained_residual';
+        }
+        if ($anomalies !== []) {
+            $failureReasons[] = 'ledger_direction_anomaly';
+        }
 
         return [
             'member_id' => $memberId,
             'roi_wallet' => $roiWallet,
-            'roi_ledger' => $this->ledgerNet($memberId, ['roi']),
+            'roi_ledger' => $fullRoiEffect['net'],
             'roi_expected' => $expectedRoi,
             'roi_residual' => $roiResidual,
             'working_wallet' => $workingWallet,
-            'working_ledger' => $this->ledgerNet($memberId, self::WORKING_LEDGER_WALLETS),
+            'working_ledger' => $fullWorkingEffect['net'],
             'working_expected' => $expectedWorking,
             'working_residual' => $workingResidual,
             'explained' => $explained,
-            'explanation' => $explained ? $explanation : ['unexplained_residual'],
+            'explanation' => $explained ? $explanation : ($failureReasons !== [] ? $failureReasons : ['unexplained_residual']),
             'evidence' => [
                 'consolidation' => $consolidation,
                 'opening_balance_roi' => $openingRoi,
@@ -397,6 +420,7 @@ class PostedFinancialCycleAudit
                 'raw_roi_gap_without_adjustments' => $rawRoiGap,
                 'raw_working_gap_without_adjustments' => $rawWorkingGap,
                 'transfers' => $transfers,
+                'ledger_direction_anomalies' => $anomalies,
             ],
         ];
     }
@@ -406,13 +430,7 @@ class PostedFinancialCycleAudit
      */
     private function ledgerNet(string $memberId, array $wallets): string
     {
-        $total = (string) (DB::table('wallet_ledger_entries')
-            ->where('member_id', $memberId)
-            ->whereIn('wallet', $wallets)
-            ->selectRaw("COALESCE(SUM(CASE WHEN direction='credit' THEN amount ELSE -amount END),0) as total")
-            ->value('total') ?? '0');
-
-        return bcadd($total, '0', 4);
+        return $this->ledgerBalanceEffect($memberId, $wallets)['net'];
     }
 
     /**
@@ -420,6 +438,34 @@ class PostedFinancialCycleAudit
      */
     private function ledgerNetAfter(string $memberId, array $wallets, mixed $afterId, string $createdAt): string
     {
+        return $this->ledgerBalanceEffectAfter($memberId, $wallets, $afterId, $createdAt)['net'];
+    }
+
+    /**
+     * @param  list<string>  $wallets
+     * @return array{net: string, anomalies: list<array<string, mixed>>}
+     */
+    private function ledgerBalanceEffect(string $memberId, array $wallets): array
+    {
+        return $this->sumLedgerBalanceEffect(
+            DB::table('wallet_ledger_entries')
+                ->where('member_id', $memberId)
+                ->whereIn('wallet', $wallets)
+                ->orderBy('id')
+                ->get(['id', 'direction', 'amount', 'opening_balance', 'closing_balance', 'reference', 'wallet'])
+        );
+    }
+
+    /**
+     * @param  list<string>  $wallets
+     * @return array{net: string, anomalies: list<array<string, mixed>>}
+     */
+    private function ledgerBalanceEffectAfter(
+        string $memberId,
+        array $wallets,
+        mixed $afterId,
+        string $createdAt
+    ): array {
         $query = DB::table('wallet_ledger_entries')
             ->where('member_id', $memberId)
             ->whereIn('wallet', $wallets);
@@ -430,11 +476,161 @@ class PostedFinancialCycleAudit
             $query->where('created_at', '>', $createdAt);
         }
 
-        $total = (string) ($query
-            ->selectRaw("COALESCE(SUM(CASE WHEN direction='credit' THEN amount ELSE -amount END),0) as total")
-            ->value('total') ?? '0');
+        return $this->sumLedgerBalanceEffect(
+            $query->orderBy('id')->get(['id', 'direction', 'amount', 'opening_balance', 'closing_balance', 'reference', 'wallet'])
+        );
+    }
 
-        return bcadd($total, '0', 4);
+    /**
+     * @param  \Illuminate\Support\Collection<int, object>  $rows
+     * @return array{net: string, anomalies: list<array<string, mixed>>}
+     */
+    private function sumLedgerBalanceEffect($rows): array
+    {
+        $net = '0.0000';
+        $anomalies = [];
+        foreach ($rows as $row) {
+            $net = bcadd($net, $this->directionBalanceContribution($row, $anomalies), 4);
+        }
+
+        return ['net' => $net, 'anomalies' => $anomalies];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $anomalies
+     */
+    private function directionBalanceContribution(object $row, array &$anomalies): string
+    {
+        $amount = bcadd((string) $row->amount, '0', 4);
+        $direction = (string) $row->direction;
+        $opening = $row->opening_balance;
+        $closing = $row->closing_balance;
+        $hasBalances = $opening !== null && $closing !== null;
+        $delta = $hasBalances ? bcsub((string) $closing, (string) $opening, 4) : null;
+        $moved = $delta !== null && bccomp($delta, '0', 4) !== 0;
+
+        $base = [
+            'ledger_id' => (int) $row->id,
+            'direction' => $direction,
+            'wallet' => (string) $row->wallet,
+            'amount' => $amount,
+            'reference' => (string) $row->reference,
+            'opening_balance' => $hasBalances ? bcadd((string) $opening, '0', 4) : null,
+            'closing_balance' => $hasBalances ? bcadd((string) $closing, '0', 4) : null,
+        ];
+
+        return match ($direction) {
+            WalletLedgerDirection::CREDIT => $this->signedContribution(
+                $amount,
+                $delta,
+                $amount,
+                $anomalies,
+                $base,
+                'inconsistent_credit_balances'
+            ),
+            WalletLedgerDirection::DEBIT, WalletLedgerDirection::REVERSAL => $this->signedContribution(
+                bcmul($amount, '-1', 4),
+                $delta,
+                bcmul($amount, '-1', 4),
+                $anomalies,
+                $base,
+                'inconsistent_debit_balances'
+            ),
+            WalletLedgerDirection::HOLD, WalletLedgerDirection::RELEASE => $this->holdReleaseContribution(
+                $moved,
+                $delta,
+                $anomalies,
+                $base
+            ),
+            WalletLedgerDirection::ADJUSTMENT => $this->adjustmentContribution($amount, $delta, $anomalies, $base),
+            default => $this->unexpectedDirectionContribution($delta, $anomalies, $base),
+        };
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $anomalies
+     * @param  array<string, mixed>  $base
+     */
+    private function signedContribution(
+        string $expectedDelta,
+        ?string $recordedDelta,
+        string $fallback,
+        array &$anomalies,
+        array $base,
+        string $problem
+    ): string {
+        if ($recordedDelta !== null && bccomp($recordedDelta, $expectedDelta, 4) !== 0) {
+            $anomalies[] = $base + [
+                'problem' => $problem,
+                'expected_balance_delta' => $expectedDelta,
+                'recorded_balance_delta' => $recordedDelta,
+            ];
+
+            return $recordedDelta;
+        }
+
+        return $fallback;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $anomalies
+     * @param  array<string, mixed>  $base
+     */
+    private function holdReleaseContribution(
+        bool $moved,
+        ?string $delta,
+        array &$anomalies,
+        array $base
+    ): string {
+        if (! $moved) {
+            return '0.0000';
+        }
+
+        $anomalies[] = $base + [
+            'problem' => 'hold_release_changed_balance',
+            'recorded_balance_delta' => $delta,
+        ];
+
+        return $delta ?? '0.0000';
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $anomalies
+     * @param  array<string, mixed>  $base
+     */
+    private function adjustmentContribution(
+        string $amount,
+        ?string $delta,
+        array &$anomalies,
+        array $base
+    ): string {
+        if ($delta !== null) {
+            return $delta;
+        }
+
+        $anomalies[] = $base + [
+            'problem' => 'adjustment_missing_balances',
+            'note' => 'Adjustment rows without opening/closing balances are not assumed to move the wallet.',
+        ];
+
+        return '0.0000';
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $anomalies
+     * @param  array<string, mixed>  $base
+     */
+    private function unexpectedDirectionContribution(
+        ?string $delta,
+        array &$anomalies,
+        array $base
+    ): string {
+        $anomalies[] = $base + [
+            'problem' => 'unexpected_direction',
+            'recorded_balance_delta' => $delta,
+        ];
+
+        return $delta ?? '0.0000';
     }
 
     /**
