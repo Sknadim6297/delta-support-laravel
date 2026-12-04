@@ -614,12 +614,15 @@ class CombinedLevelUnlockQualificationTest extends TestCase
 
     private function member(string $memberId, string $sponsorId): Member
     {
+        // Unique 10-digit test mobiles per member_id (avoid digit-truncation collisions under phone-account limit).
+        $unique = str_pad((string) (crc32($memberId) % 100000000), 8, '0', STR_PAD_LEFT);
+
         return Member::query()->create([
             'member_id' => $memberId,
             'sponsor_id' => $sponsorId,
             'sponsor_name' => 'Sponsor',
             'member_name' => 'Member '.$memberId,
-            'mobile_no' => '91000'.substr(preg_replace('/\D/', '', $memberId).'00000', -5),
+            'mobile_no' => '98'.$unique,
             'email' => strtolower($memberId).'@example.test',
             'status' => 'active',
             'roi_wallet_amount' => '0.0000',

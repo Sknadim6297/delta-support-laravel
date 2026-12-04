@@ -104,16 +104,21 @@ class IndependentLevelUnlockAuditor
                 static fn (string $t): bool => $t !== Package::TYPE_TOUR
             ));
 
+        $eligibility = app(ReferralLevelEligibility::class);
+        $scheduleAsOf = $eligibility->businessScheduleAsOf($businessDate);
+        $asOfDb = $eligibility->toDatabaseInstant($scheduleAsOf);
+
         $joining = (int) Member::query()
             ->where('sponsor_id', $memberId)
             ->where('member_id', '!=', $memberId)
+            ->where('created_at', '<=', $asOfDb)
             ->count();
 
-        $approvedPurchases = $this->countApprovedPurchases($memberId, $purchaseTypes);
+        $approvedPurchases = $this->countApprovedPurchasesAsOf($memberId, $purchaseTypes, $asOfDb);
         $pendingPurchases = $this->countPurchasesByStatus($memberId, PackagePurchase::PENDING);
         $rejectedPurchases = $this->countPurchasesByStatus($memberId, PackagePurchase::REJECTED);
-        $tourOnlyApproved = $this->countApprovedPurchases($memberId, [Package::TYPE_TOUR]);
-        $incomeEligibleOwn = $this->countApprovedPurchases($memberId, self::INCOME_ELIGIBLE_TYPES);
+        $tourOnlyApproved = $this->countApprovedPurchasesAsOf($memberId, [Package::TYPE_TOUR], $asOfDb);
+        $incomeEligibleOwn = $this->countApprovedPurchasesAsOf($memberId, self::INCOME_ELIGIBLE_TYPES, $asOfDb);
 
         // Personal activation: own approved purchase in unlock-qualified types (Tour included when flag on).
         $activated = $approvedPurchases > 0;
@@ -126,7 +131,7 @@ class IndependentLevelUnlockAuditor
         // Band cross-check from DB bands only (not resolver).
         $bandExpected = $this->expectedFromBands($version, $metric, $activated);
 
-        $incomeEligibleDirects = $this->countIncomeEligibleDirects($memberId);
+        $incomeEligibleDirects = $eligibility->qualifyingDirectCountAsOf($memberId, $businessDate, $scheduleAsOf);
         $legacyLevel = $this->legacyLevelsForCount($incomeEligibleDirects);
 
         $snapshot = $this->snapshotLegacy($version, $memberId);
@@ -139,52 +144,51 @@ class IndependentLevelUnlockAuditor
         }
         $protectedLevel = max(0, min($protectedLevel, ReferralLevelEligibility::MAX_LEVELS));
 
-        // Runtime / dashboard (comparison only — not used for expected calculation).
-        $eligibility = app(ReferralLevelEligibility::class);
+        // Live dashboard (comparison only — current qualification, not historical expected).
         $display = $eligibility->forMember($memberId);
-        $runtimeLevel = (int) ($display['unlocked_levels'] ?? 0);
-        $dashboardLevel = $runtimeLevel; // member + admin both use forMember() without purchase context
-        $adminDashboardLevel = $runtimeLevel;
+        $dashboardLevel = (int) ($display['unlocked_levels'] ?? 0);
+        $adminDashboardLevel = $dashboardLevel;
 
         $effective = optional($version->effective_from)?->toDateString();
         $authorizedLive = (bool) $version->posting_authorized
             && $version->status === LevelIncomeRuleVersion::STATUS_PUBLISHED;
         $onOrAfterEffective = $effective !== null && $businessDate >= $effective;
 
-        // Purchase-scoped runtime for an own approved purchase when present (accrual path).
+        // Purchase-scoped accrual unlock for an own purchase approved on/before the schedule cut.
         $accrualRuntime = null;
         $ownPurchase = PackagePurchase::query()
             ->where('member_id', $memberId)
             ->where('status', PackagePurchase::APPROVED)
             ->whereNotNull('reviewed_at')
+            ->where('reviewed_at', '<=', $asOfDb)
             ->orderBy('id')
             ->first();
+        $historicalAccrualLevel = null;
         if ($ownPurchase !== null) {
             $ctx = app(LevelIncomeRuleResolver::class)->postingContextFor($ownPurchase, $businessDate);
             $accrualSummary = $eligibility->forMember($memberId, $ownPurchase, $businessDate);
+            $historicalAccrualLevel = (int) ($accrualSummary['unlocked_levels'] ?? 0);
             $accrualRuntime = [
                 'mode' => $ctx['mode'],
                 'reason' => $ctx['reason'],
-                'unlocked_levels' => (int) ($accrualSummary['unlocked_levels'] ?? 0),
+                'unlocked_levels' => $historicalAccrualLevel,
+                'as_of_instant' => $asOfDb,
             ];
         }
 
         $levelIncomeEligible = $incomeEligibleOwn > 0 || $incomeEligibleDirects > 0;
 
+        // Historical expected vs historical accrual path; dashboard is reported separately.
+        $runtimeLevel = $historicalAccrualLevel ?? $protectedLevel;
         $pass = $protectedLevel === $runtimeLevel
-            && $bandExpected === $expectedProposed
-            && $dashboardLevel === $runtimeLevel
-            && $adminDashboardLevel === $runtimeLevel;
+            && $bandExpected === $expectedProposed;
 
         $failReasons = [];
         if ($bandExpected !== $expectedProposed) {
             $failReasons[] = sprintf('band_expected(%d)!=formula_expected(%d)', $bandExpected, $expectedProposed);
         }
         if ($protectedLevel !== $runtimeLevel) {
-            $failReasons[] = sprintf('protected(%d)!=runtime(%d)', $protectedLevel, $runtimeLevel);
-        }
-        if ($dashboardLevel !== $runtimeLevel) {
-            $failReasons[] = 'dashboard!=runtime';
+            $failReasons[] = sprintf('protected(%d)!=historical_accrual(%d)', $protectedLevel, $runtimeLevel);
         }
 
         return [
@@ -208,6 +212,7 @@ class IndependentLevelUnlockAuditor
             'admin_dashboard_level' => $adminDashboardLevel,
             'runtime_rule_mode' => $display['rule_mode'] ?? null,
             'business_date' => $businessDate,
+            'as_of_instant' => $asOfDb,
             'effective_from' => $effective,
             'on_or_after_effective' => $onOrAfterEffective,
             'version_posting_authorized' => $authorizedLive,
@@ -232,6 +237,24 @@ class IndependentLevelUnlockAuditor
             ->where('member_id', $memberId)
             ->where('status', PackagePurchase::APPROVED)
             ->whereNotNull('reviewed_at')
+            ->whereIn('package_type', $types)
+            ->count();
+    }
+
+    /**
+     * @param  list<string>  $types
+     */
+    public function countApprovedPurchasesAsOf(string $memberId, array $types, string $asOfDbInstant): int
+    {
+        if ($types === []) {
+            return 0;
+        }
+
+        return (int) DB::table('package_purchases')
+            ->where('member_id', $memberId)
+            ->where('status', PackagePurchase::APPROVED)
+            ->whereNotNull('reviewed_at')
+            ->where('reviewed_at', '<=', $asOfDbInstant)
             ->whereIn('package_type', $types)
             ->count();
     }

@@ -48,9 +48,6 @@ class ReferralLevelEligibility
     public function forMember(string $memberId, ?PackagePurchase $sourcePurchase = null, ?string $businessDate = null): array
     {
         $qualification = app(LevelIncomeDirectQualification::class);
-        $registered = $this->directCount($memberId);
-        $incomeEligibleCount = $this->qualifyingDirectCount($memberId);
-        $legacyUnlocked = $this->resolver->legacyLevelsForCount($incomeEligibleCount);
 
         $authorizedVersion = $this->resolver->authorizedVersion();
         $usePurchaseContext = $sourcePurchase !== null && $businessDate !== null;
@@ -67,29 +64,84 @@ class ReferralLevelEligibility
         $rawAuthorizedUnlock = null;
         $protectedMeta = null;
 
+        // Purchase + business-date context (accrual / recovery / historical verify) must use
+        // schedule_time as-of counts so later approvals/registrations cannot unlock prior days.
+        // Dashboard display without a business date keeps live current qualification.
+        $scheduleAsOf = $usePurchaseContext && $businessDate !== null
+            ? $this->businessScheduleAsOf($businessDate)
+            : null;
+
+        $registered = $scheduleAsOf !== null
+            ? $this->directCountAsOf($memberId, $businessDate, $scheduleAsOf)
+            : $this->directCount($memberId);
+        $incomeEligibleCount = $scheduleAsOf !== null
+            ? $this->qualifyingDirectCountAsOf($memberId, $businessDate, $scheduleAsOf)
+            : $this->qualifyingDirectCount($memberId);
+        $legacyUnlocked = $this->resolver->legacyLevelsForCount($incomeEligibleCount);
+
         $qualificationBreakdown = null;
         if ($mode === LevelIncomeRuleResolver::MODE_AUTHORIZED && $authorizedVersion !== null) {
-            $qualificationBreakdown = $qualification->breakdownForVersion($memberId, $authorizedVersion);
-            $count = (int) $qualificationBreakdown['total_metric'];
-            $activated = $qualification->isPersonallyActivatedForVersion($memberId, $authorizedVersion);
-            $rawAuthorizedUnlock = $usePurchaseContext
-                ? $this->resolver->unlockedLevelsForPurchase($sourcePurchase, $businessDate, $count, $activated)
-                : $this->resolver->unlockedLevels($count, $activated);
-            $unlocked = $grandfather->apply($memberId, $authorizedVersion, $rawAuthorizedUnlock);
-            $protectedMeta = $grandfather->previewMember($memberId, $authorizedVersion, $rawAuthorizedUnlock);
+            if ($scheduleAsOf !== null) {
+                $qualificationBreakdown = $qualification->breakdownForVersionAsOf(
+                    $memberId,
+                    $authorizedVersion,
+                    $businessDate,
+                    $scheduleAsOf
+                );
+                $count = (int) $qualificationBreakdown['total_metric'];
+                $activated = $qualification->isPersonallyActivatedForVersionAsOf(
+                    $memberId,
+                    $authorizedVersion,
+                    $businessDate,
+                    $scheduleAsOf
+                );
+                $rawAuthorizedUnlock = $this->resolver->unlockedLevelsForPurchase(
+                    $sourcePurchase,
+                    $businessDate,
+                    $count,
+                    $activated
+                );
+                $unlocked = $grandfather->applyAsOf(
+                    $memberId,
+                    $authorizedVersion,
+                    $rawAuthorizedUnlock,
+                    $businessDate,
+                    $scheduleAsOf
+                );
+                $protectedMeta = $grandfather->previewMember($memberId, $authorizedVersion, $rawAuthorizedUnlock);
+            } else {
+                $qualificationBreakdown = $qualification->breakdownForVersion($memberId, $authorizedVersion);
+                $count = (int) $qualificationBreakdown['total_metric'];
+                $activated = $qualification->isPersonallyActivatedForVersion($memberId, $authorizedVersion);
+                $rawAuthorizedUnlock = $this->resolver->unlockedLevels($count, $activated);
+                $unlocked = $grandfather->apply($memberId, $authorizedVersion, $rawAuthorizedUnlock);
+                $protectedMeta = $grandfather->previewMember($memberId, $authorizedVersion, $rawAuthorizedUnlock);
+            }
             $note = 'Posting-authorized Admin bands and qualification settings apply (basis: '
                 .$qualification->normalizeBasis($authorizedVersion->direct_qualification_basis)
                 .'; tour_only_unlock='
                 .(($authorizedVersion->tour_only_qualifies_for_unlock ?? false) ? 'yes' : 'no')
                 .'; grandfather='
                 .(($authorizedVersion->grandfather_existing_unlock ?? false) ? 'yes' : 'no')
+                .($scheduleAsOf !== null
+                    ? '; historical counts cut at schedule_time '.$scheduleAsOf->format('H:i').' '.$this->businessTimezone()
+                    : '')
                 .').';
         } else {
-            $count = $incomeEligibleCount;
-            $activated = $this->resolver->isPersonallyActivated($memberId);
-            $unlocked = $usePurchaseContext
-                ? $this->resolver->unlockedLevelsForPurchase($sourcePurchase, $businessDate, $count, $activated)
-                : $this->resolver->unlockedLevels($count, $activated);
+            if ($scheduleAsOf !== null) {
+                $count = $this->qualifyingDirectCountAsOf($memberId, $businessDate, $scheduleAsOf);
+                $activated = $this->isPersonallyActivatedAsOf($memberId, $businessDate, $scheduleAsOf);
+                $unlocked = $this->resolver->unlockedLevelsForPurchase(
+                    $sourcePurchase,
+                    $businessDate,
+                    $count,
+                    $activated
+                );
+            } else {
+                $count = $incomeEligibleCount;
+                $activated = $this->resolver->isPersonallyActivated($memberId);
+                $unlocked = $this->resolver->unlockedLevels($count, $activated);
+            }
             $note = 'Live posting still uses the legacy unlock ladder and income-eligible unique directs until Admin publishes and authorizes a new version. Tour Only alone does not unlock under live rules.';
         }
 
@@ -137,7 +189,7 @@ class ReferralLevelEligibility
             'business_date' => $businessDate,
             'legacy_ladder_ignores_personal_activation' => $mode === LevelIncomeRuleResolver::MODE_LEGACY,
             'note' => $usePurchaseContext
-                ? 'Purchase-scoped accrual context — use this for financial:daily Level Income decisions.'
+                ? 'Purchase-scoped accrual context — qualification counts cut at financial:daily schedule_time.'
                 : ($mode === LevelIncomeRuleResolver::MODE_AUTHORIZED
                     ? 'Display without source purchase. Accrual still depends on each source purchase approval date / business date under applicability.'
                     : 'Live hard-coded legacy entitlement display (posting not authorized).'),
@@ -152,6 +204,10 @@ class ReferralLevelEligibility
                 'reason' => $posting['reason'],
                 'version_code' => $posting['version']?->version_code,
             ];
+            if ($scheduleAsOf !== null) {
+                $eligibilityContext['qualification_as_of'] = $this->toDatabaseInstant($scheduleAsOf);
+                $eligibilityContext['qualification_as_of_timezone'] = $this->businessTimezone();
+            }
         }
 
         return [

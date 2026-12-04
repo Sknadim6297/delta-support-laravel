@@ -454,7 +454,7 @@ class LevelIncomeApplicabilityTest extends TestCase
 
     private function member(string $memberId, string $sponsorId): Member
     {
-        return Member::query()->create([
+        $member = Member::query()->create([
             'member_id' => $memberId,
             'sponsor_id' => $sponsorId,
             'sponsor_name' => 'Sponsor',
@@ -466,6 +466,10 @@ class LevelIncomeApplicabilityTest extends TestCase
             'working_wallet_amount' => '0.0000',
             'activation_wallet_amount' => '0.0000',
         ]);
+        // Historical purchase-scoped eligibility cuts at schedule_time; keep registration on/before fixtures.
+        $member->forceFill(['created_at' => '2026-10-01 00:00:00'])->save();
+
+        return $member->fresh();
     }
 
     private function package(): Package
