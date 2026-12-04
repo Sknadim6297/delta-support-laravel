@@ -11,6 +11,7 @@ use App\Models\PackageLevelAccrual;
 use App\Models\PackageLevelIncomeEntitlementCorrection;
 use App\Models\PackagePlanVersion;
 use App\Models\PackagePurchase;
+use App\Models\PackagePurchasePackageIdCorrection;
 use App\Models\WalletLedgerEntry;
 use App\Support\SevenPackageLevelIncome;
 use Carbon\CarbonImmutable;
@@ -216,6 +217,157 @@ class GlobalLevelIncomeRecoveryPreviewTest extends TestCase
         $this->assertSame(0, $report['existing_credit_reconciliation']['ambiguous']['line_count']);
         $this->assertSame(0, $report['existing_credit_reconciliation']['duplicate']['line_count']);
         $this->assertSame(0, $report['source_counts']['orphaned_wallet_ledger_rows']);
+    }
+
+    public function test_verified_package_identity_correction_resolves_historical_premium_without_purchase_id_allowlist(): void
+    {
+        $packages = $this->seedChartPackages();
+        $this->member('ST666666', 'ST666666', '2026-09-01 00:00:00');
+        $recipient = $this->member('STREC020', 'ST666666', '2026-09-01 00:00:00');
+        $this->approvePurchase($recipient, $packages['DST-ROI-002'], '2026-09-01 10:00:00', '0.2400', 400);
+        $source = $this->member('STPREM020', $recipient->member_id, '2026-09-01 00:00:00');
+        $purchase = $this->approvePurchase(
+            $source,
+            $packages['DST-TOUR-003'],
+            '2026-10-01 10:00:00',
+            '2.4000',
+            400,
+            10,
+            '1000.0000',
+            'Premium $1,000'
+        );
+
+        PackagePurchasePackageIdCorrection::query()->create([
+            'package_purchase_id' => $purchase->id,
+            'member_id' => $purchase->member_id,
+            'package_code' => $purchase->package_code,
+            'from_package_id' => $packages['DST-TOUR-004']->id,
+            'from_package_code' => 'DST-TOUR-004',
+            'to_package_id' => $packages['DST-TOUR-003']->id,
+            'to_package_code' => 'DST-TOUR-003',
+            'purchase_type_preserved' => $purchase->package_type,
+            'idempotency_key' => 'identity-correction-fixture-'.$purchase->id,
+            'actor' => 'fixture',
+            'reason' => 'verified historical package identity fixture',
+            'dependency_snapshot' => [
+                'reference' => $purchase->reference,
+                'member_id' => $purchase->member_id,
+                'status' => PackagePurchase::APPROVED,
+                'package_code' => 'DST-TOUR-003',
+                'package_type' => $purchase->package_type,
+                'package_id' => $packages['DST-TOUR-004']->id,
+                'joined_code' => 'DST-TOUR-004',
+                'price_usd' => '1000.0000',
+            ],
+        ]);
+
+        $report = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-11');
+        $purchaseRow = collect($report['purchases'])->firstWhere('source_purchase_id', (int) $purchase->id);
+        $line = collect($report['recovery_lines'])->firstWhere('source_purchase_id', (int) $purchase->id);
+
+        $this->assertSame('historical-premium-1000', $purchaseRow['package_identity']);
+        $this->assertSame('package_identity_correction_audit', $purchaseRow['identity_evidence']['source']);
+        $this->assertSame('2.4000', $purchaseRow['original_pool']);
+        $this->assertSame(400, $purchaseRow['original_days']);
+        $this->assertSame('originally_authorized', $line['entitlement_class']);
+        $this->assertSame('0.6000', $line['expected_commission']);
+    }
+
+    public function test_matched_credits_outside_eligible_lines_are_explained_and_not_suppressed(): void
+    {
+        $packages = $this->seedChartPackages();
+        $this->member('ST666666', 'ST666666', '2026-09-01 00:00:00');
+        $recipient = $this->member('STREC021', 'ST666666', '2026-09-01 00:00:00');
+        $source = $this->member('STSRC021', $recipient->member_id, '2026-09-01 00:00:00');
+        $purchase = $this->approvePurchase(
+            $source,
+            $packages['DST-TOUR-001'],
+            '2026-10-01 10:00:00',
+            '0.1200',
+            400
+        );
+        $reference = 'PLVL-'.$purchase->id.'-'.$recipient->member_id.'-20261011';
+        PackageLevelAccrual::query()->create([
+            'reference' => $reference,
+            'idempotency_key' => (string) Str::uuid(),
+            'package_purchase_id' => $purchase->id,
+            'member_id' => $recipient->member_id,
+            'member_name' => $recipient->member_name,
+            'from_member_id' => $source->member_id,
+            'from_member_name' => $source->member_name,
+            'level' => 1,
+            'package_code' => 'DST-TOUR-001',
+            'package_name' => 'SILVER',
+            'business_date' => '2026-10-11',
+            'pool_amount' => '0.1200',
+            'rate_percentage' => '25.0000',
+            'amount' => '0.0300',
+            'status' => 'accrued',
+        ]);
+        WalletLedgerEntry::query()->create([
+            'wallet' => 'working',
+            'direction' => 'credit',
+            'amount' => '0.0300',
+            'opening_balance' => '0.0000',
+            'closing_balance' => '0.0300',
+            'denomination' => 'USDT',
+            'member_id' => $recipient->member_id,
+            'reference' => $reference,
+            'idempotency_key' => (string) Str::uuid(),
+            'package_purchase_id' => $purchase->id,
+            'actor' => 'fixture',
+            'reason' => 'historically ineligible credit fixture',
+        ]);
+
+        $report = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-11');
+        $blocked = collect($report['blocked_records'])->firstWhere('source_purchase_id', (int) $purchase->id);
+        $category = $report['excluded_credit_reconciliation']['by_reason']['personal_activation_mismatch'];
+
+        $this->assertSame('matched', $blocked['credit_reconciliation']);
+        $this->assertSame('personal_activation_mismatch', $blocked['exclusion_category']);
+        $this->assertSame('0.0300', $report['existing_credit_reconciliation']['matched']['verified_matched_credit_amount']);
+        $this->assertSame('0.0000', $report['excluded_credit_reconciliation']['eligible_line_matched_amount']);
+        $this->assertSame('0.0300', $report['excluded_credit_reconciliation']['matched_credit_outside_eligible_lines_amount']);
+        $this->assertSame('0.0300', $category['wallet_ledger_credit_amount']);
+    }
+
+    public function test_linked_new_package_plan_entitlement_is_original_not_retroactive(): void
+    {
+        $packages = $this->seedChartPackages();
+        $this->member('ST666666', 'ST666666', '2026-09-01 00:00:00');
+        $recipient = $this->member('STREC022', 'ST666666', '2026-09-01 00:00:00');
+        $this->approvePurchase($recipient, $packages['DST-ROI-002'], '2026-09-01 10:00:00', '0.2400', 400);
+        $plan = PackagePlanVersion::query()->create([
+            'package_id' => $packages['DST-RY-007']->id,
+            'version_number' => 99,
+            'status' => PackagePlanVersion::STATUS_PUBLISHED,
+            'commission_pool' => '0.0250',
+            'commission_days' => 400,
+            'level_commission_eligible' => true,
+            'wait_days' => 10,
+        ]);
+        $source = $this->member('STSRC022', $recipient->member_id, '2026-09-01 00:00:00');
+        $purchase = $this->approvePurchase(
+            $source,
+            $packages['DST-RY-007'],
+            '2026-10-01 10:00:00',
+            null,
+            null,
+            10,
+            '10.0000',
+            'Delta Share $10',
+            $plan
+        );
+
+        $report = app(\App\Services\GlobalLevelIncomeRecoveryPreview::class)->preview('2026-10-11');
+        $purchaseRow = collect($report['purchases'])->firstWhere('source_purchase_id', (int) $purchase->id);
+        $line = collect($report['recovery_lines'])->firstWhere('source_purchase_id', (int) $purchase->id);
+
+        $this->assertSame('original', $purchaseRow['original_entitlement']);
+        $this->assertSame('originally_authorized', $line['entitlement_class']);
+        $this->assertSame('matches_current_chart', $purchaseRow['original_vs_chart']);
+        $this->assertSame('25.0000', $line['commission_rate_percentage']);
+        $this->assertSame('legacy', $line['commission_rule_mode']);
     }
 
     public function test_waiting_period_historical_activation_and_payment_control_are_evaluated_per_business_date(): void

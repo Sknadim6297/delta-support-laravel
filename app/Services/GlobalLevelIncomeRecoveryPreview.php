@@ -12,6 +12,7 @@ use App\Models\PackageLevelAccrual;
 use App\Models\PackageLevelIncomeEntitlementCorrection;
 use App\Models\PackagePlanVersion;
 use App\Models\PackagePurchase;
+use App\Models\PackagePurchasePackageIdCorrection;
 use App\Support\SevenPackageLevelIncome;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -42,6 +43,12 @@ class GlobalLevelIncomeRecoveryPreview
     private array $plans = [];
 
     private array $corrections = [];
+
+    private array $packageIdentityCorrections = [];
+
+    private array $identityByPurchase = [];
+
+    private array $entitlementByPurchase = [];
 
     private array $accrualsByLine = [];
 
@@ -94,6 +101,7 @@ class GlobalLevelIncomeRecoveryPreview
         $warnings = [];
         $purchaseRows = [];
         $recoveryLines = [];
+        $excludedCredits = $this->emptyExcludedCreditSummary();
         $creditReconciliation = $this->emptyCreditReconciliation();
         $futureLiability = ['originally_authorized' => '0.0000', 'retroactive_policy' => '0.0000'];
         $summary = [
@@ -102,6 +110,7 @@ class GlobalLevelIncomeRecoveryPreview
             'valid_original_entitlements' => 0,
             'missing_original_entitlements' => 0,
             'purchases_with_existing_corrections' => count($this->corrections),
+            'package_identity_correction_rows' => count($this->packageIdentityCorrections),
             'package_level_accrual_rows' => $this->accrualCount(),
             'orphaned_package_level_accrual_rows' => 0,
             'legacy_commission_rows_for_source_members' => count($this->legacyTransactions),
@@ -111,7 +120,9 @@ class GlobalLevelIncomeRecoveryPreview
 
         foreach ($this->purchases as $purchase) {
             $identity = $this->resolveIdentity($purchase);
+            $this->identityByPurchase[(int) $purchase->id] = $identity;
             $entitlement = $this->resolveOriginalEntitlement($purchase, $identity);
+            $this->entitlementByPurchase[(int) $purchase->id] = $entitlement;
             $purchaseBlocked = [];
 
             if ($identity['blocked_reason'] !== null) {
@@ -164,6 +175,7 @@ class GlobalLevelIncomeRecoveryPreview
                 'proposed_chart_days' => $identity['chart']['commission_days'] ?? null,
                 'original_vs_chart' => $this->entitlementChartComparison($entitlement, $identity['chart']),
                 'identity_warning' => $identity['identity_warning'] ?? null,
+                'identity_evidence' => $identity['identity_evidence'] ?? null,
                 'blocked_reasons' => $purchaseBlocked,
             ];
 
@@ -195,6 +207,7 @@ class GlobalLevelIncomeRecoveryPreview
                     $businessDateTotals,
                     $blocked,
                     $creditReconciliation,
+                    $excludedCredits,
                     $recoveryLines,
                     $futureLiability
                 );
@@ -213,12 +226,36 @@ class GlobalLevelIncomeRecoveryPreview
                     $businessDateTotals,
                     $blocked,
                     $creditReconciliation,
+                    $excludedCredits,
                     $recoveryLines,
                     $futureLiability
                 );
             }
         }
-        $this->auditUnmatchedEvidence($blocked, $summary, $creditReconciliation);
+        $this->auditUnmatchedEvidence($blocked, $summary, $creditReconciliation, $excludedCredits);
+        $blockedReasonSummary = $this->blockedReasonSummary($blocked);
+        $summary['blocked_records'] = count($blocked);
+        $summary['blocked_records_by_reason'] = $blockedReasonSummary;
+        $eligibleLineMatchedAmount = '0.0000';
+        foreach ($recoveryLines as $line) {
+            if ($line['credit_reconciliation'] === 'matched') {
+                $eligibleLineMatchedAmount = bcadd($eligibleLineMatchedAmount, $line['wallet_ledger_amount'], 4);
+            }
+        }
+        $matchedAmount = $creditReconciliation['matched']['verified_matched_credit_amount'];
+        $excludedCredits['eligible_line_matched_amount'] = $eligibleLineMatchedAmount;
+        $excludedCredits['matched_credit_outside_eligible_lines_amount'] = bccomp($matchedAmount, $eligibleLineMatchedAmount, 4) >= 0
+            ? bcsub($matchedAmount, $eligibleLineMatchedAmount, 4)
+            : '0.0000';
+        foreach ($excludedCredits['by_reason'] as &$reasonTotals) {
+            $reasonTotals['source_purchase_ids'] = array_values(array_map('intval', array_keys($reasonTotals['source_purchase_ids'])));
+        }
+        unset($reasonTotals);
+        foreach ($excludedCredits['by_source_purchase'] as &$purchaseTotals) {
+            $purchaseTotals['categories'] = array_values(array_keys($purchaseTotals['categories']));
+        }
+        unset($purchaseTotals);
+        ksort($excludedCredits['by_source_purchase']);
         $summary['entitlement_warnings'] = count($warnings);
         $summary['purchases_requiring_correction'] = count(array_filter(
             $purchaseRows,
@@ -269,6 +306,8 @@ class GlobalLevelIncomeRecoveryPreview
             'business_date_totals' => array_values($businessDateTotals),
             'package_totals' => array_values($packageTotals),
             'blocked_records' => $blocked,
+            'blocked_reason_summary' => $blockedReasonSummary,
+            'excluded_credit_reconciliation' => $excludedCredits,
             'warnings' => $warnings,
             'totals' => $totals,
             'existing_credit_reconciliation' => $creditReconciliation + [
@@ -292,9 +331,11 @@ class GlobalLevelIncomeRecoveryPreview
                 'Original snapshots and corrections are read without modification; existing valid terms take precedence over the proposed chart.',
                 'The additional retroactive chart preview applies only where no original commission entitlement or correction exists.',
                 'The three DST-TOUR-003 purchases at $1,000 are classified as historical Premium $1,000 and use the preserved $2.4000 pool when identity is verified.',
+                'Premium identity may use a validated package_id correction audit plus its original dependency snapshot; immutable package_code, price, purchase type, corrected catalog target, and legacy commission definition must agree.',
                 'Legacy commission transactions lack a package_purchase_id. Any source, beneficiary, level, and date match is treated as ambiguous and blocked rather than credited to a package.',
                 'No recovery line is marked payable when its accrual/ledger reconciliation or historical eligibility is ambiguous.',
-                'Historical sponsor hierarchy uses the registration-time sponsor_id; the application does not expose a sponsor-change history.',
+                'Matched wallet credits outside reconstructed eligible lines remain visible in excluded_credit_reconciliation and are grouped by source purchase and evidence reason; they are not treated as payable.',
+                'Historical sponsor hierarchy uses the registration-time sponsor_id; the application does not expose a sponsor-change history, so outside-chain classification is based on available sponsor_id data.',
             ],
         ];
     }
@@ -368,6 +409,13 @@ class GlobalLevelIncomeRecoveryPreview
                 ->orderBy('id')
                 ->get()
                 ->each(fn (PackageLevelIncomeEntitlementCorrection $row) => $this->corrections[(int) $row->package_purchase_id] = $row);
+        }
+        if ($purchaseIds !== [] && Schema::hasTable('package_purchase_package_id_corrections')) {
+            PackagePurchasePackageIdCorrection::query()
+                ->whereIn('package_purchase_id', $purchaseIds)
+                ->orderBy('id')
+                ->get()
+                ->each(fn (PackagePurchasePackageIdCorrection $row) => $this->packageIdentityCorrections[(int) $row->package_purchase_id] = $row);
         }
 
         if ($purchaseIds !== [] && Schema::hasTable('package_level_accruals')) {
@@ -478,7 +526,8 @@ class GlobalLevelIncomeRecoveryPreview
         $this->asOfDate = '';
         $this->members = $this->packagesById = [];
         $this->purchases = $this->purchasesByMember = $this->plans = [];
-        $this->corrections = $this->accrualsByLine = $this->reconciledAccrualKeys = [];
+        $this->corrections = $this->packageIdentityCorrections = $this->identityByPurchase = $this->entitlementByPurchase = [];
+        $this->accrualsByLine = $this->reconciledAccrualKeys = [];
         $this->ledgerByReference = $this->ledgerByLine = $this->reconciledLedgerKeys = $this->legacyByCandidateLine = [];
         $this->legacyTransactions = $this->legacyLedgerByReference = $this->paymentBlocks = [];
         $this->eligibilitySnapshots = [];
@@ -487,7 +536,7 @@ class GlobalLevelIncomeRecoveryPreview
     }
 
     /**
-     * @return array{identity: string, chart: ?array, blocked_reason: ?string}
+     * @return array{identity: string, chart: ?array, blocked_reason: ?string, identity_warning: ?string, identity_evidence?: array<string, mixed>}
      */
     private function resolveIdentity(PackagePurchase $purchase): array
     {
@@ -498,38 +547,65 @@ class GlobalLevelIncomeRecoveryPreview
             ? ($this->packagesById[(int) $purchase->package_id] ?? null)
             : null;
         $identityWarning = null;
+        $premiumCorrection = $this->verifiedPremiumIdentityCorrection($purchase);
+        $legacyPremium = config('deltasupport.package_income.packages.'.$code);
+        $legacyPremiumTermsValid = is_array($legacyPremium)
+            && isset($legacyPremium['commission_pool'], $legacyPremium['commission_days'])
+            && bccomp((string) $legacyPremium['commission_pool'], '2.4000', 4) === 0
+            && (int) $legacyPremium['commission_days'] === 400;
 
-        if ($catalogPackage === null) {
-            return [
-                'identity' => $code === '' ? 'unknown-package' : $code,
-                'chart' => null,
-                'blocked_reason' => 'Purchase package_id does not resolve to a catalog identity.',
-                'identity_warning' => null,
-            ];
-        }
-
-        if ($code === 'DST-TOUR-003' && bccomp($price, '1000.0000', 4) === 0) {
+        if ($code === 'DST-TOUR-003'
+            && bccomp($price, '1000.0000', 4) === 0
+            && $legacyPremiumTermsValid) {
             $purchaseName = strtoupper((string) $purchase->package_name);
-            if (str_contains($purchaseName, 'PREMIUM')) {
-                if ((string) $catalogPackage->code !== $code) {
-                    $identityWarning = 'Catalog package_id points to '.$catalogPackage->code.'; purchase code, purchase name, and $1,000 price verify historical Premium identity.';
+            $purchaseType = strtoupper((string) $purchase->package_type);
+            $purchaseEvidence = str_contains($purchaseName, 'PREMIUM')
+                && (($catalogPackage !== null && (string) $catalogPackage->code === $code)
+                    || str_contains($purchaseType, 'PREMIUM')
+                    || str_contains($purchaseType, 'PREM'));
+            if ($premiumCorrection !== null || $purchaseEvidence) {
+                if ($catalogPackage === null || (string) $catalogPackage->code !== $code) {
+                    $identityWarning = $premiumCorrection !== null
+                        ? 'Current package_id differs from the verified Premium identity correction target; the correction audit and immutable purchase evidence establish Premium identity.'
+                        : 'Catalog package_id does not match the purchase code; purchase type, name, price, and immutable legacy terms verify Premium identity.';
                 }
 
                 return [
                     'identity' => 'historical-premium-1000',
                     'chart' => [
-                        'commission_pool' => '2.4000',
-                        'commission_days' => 400,
+                        'commission_pool' => bcadd((string) $legacyPremium['commission_pool'], '0', 4),
+                        'commission_days' => (int) $legacyPremium['commission_days'],
                     ],
                     'blocked_reason' => null,
                     'identity_warning' => $identityWarning,
+                    'identity_evidence' => $premiumCorrection !== null
+                        ? [
+                            'source' => 'package_identity_correction_audit',
+                            'correction_id' => (int) $premiumCorrection->id,
+                            'legacy_definition' => 'DST-TOUR-003',
+                            'purchase_evidence' => 'member/code/price/type validated against correction snapshot',
+                        ]
+                        : [
+                            'source' => 'verified_purchase_and_immutable_legacy_definition',
+                            'legacy_definition' => 'DST-TOUR-003',
+                            'purchase_evidence' => 'package_code/price/name/type',
+                        ],
                 ];
             }
 
             return [
                 'identity' => 'ambiguous-DST-TOUR-003-1000',
                 'chart' => null,
-                'blocked_reason' => 'DST-TOUR-003 at $1,000 lacks verifiable Premium identity; refusing to classify it as Premium or VIP.',
+                'blocked_reason' => 'DST-TOUR-003 at $1,000 lacks a valid package identity correction or matching Premium purchase evidence; refusing to classify it as Premium or VIP.',
+                'identity_warning' => null,
+            ];
+        }
+
+        if ($catalogPackage === null) {
+            return [
+                'identity' => $code === '' ? 'unknown-package' : $code,
+                'chart' => null,
+                'blocked_reason' => 'Purchase package_id does not resolve to a catalog identity.',
                 'identity_warning' => null,
             ];
         }
@@ -575,6 +651,40 @@ class GlobalLevelIncomeRecoveryPreview
             'blocked_reason' => null,
             'identity_warning' => null,
         ];
+    }
+
+    private function verifiedPremiumIdentityCorrection(PackagePurchase $purchase): ?PackagePurchasePackageIdCorrection
+    {
+        $correction = $this->packageIdentityCorrections[(int) $purchase->id] ?? null;
+        if ($correction === null
+            || (string) $purchase->package_code !== 'DST-TOUR-003'
+            || bccomp((string) $purchase->price_usd, '1000.0000', 4) !== 0
+            || (string) $correction->member_id !== (string) $purchase->member_id
+            || (string) $correction->package_code !== (string) $purchase->package_code
+            || (string) $correction->to_package_code !== (string) $purchase->package_code
+            || (int) $correction->to_package_id !== (int) $purchase->package_id
+            || (string) $correction->purchase_type_preserved !== (string) $purchase->package_type) {
+            return null;
+        }
+
+        $fromPackage = $this->packagesById[(int) $correction->from_package_id] ?? null;
+        $toPackage = $this->packagesById[(int) $correction->to_package_id] ?? null;
+        $snapshot = $correction->dependency_snapshot;
+        if ($fromPackage === null
+            || $toPackage === null
+            || (string) $fromPackage->code !== (string) $correction->from_package_code
+            || (string) $toPackage->code !== (string) $correction->to_package_code
+            || ! is_array($snapshot)
+            || (string) ($snapshot['member_id'] ?? '') !== (string) $purchase->member_id
+            || (string) ($snapshot['package_code'] ?? '') !== (string) $purchase->package_code
+            || (string) ($snapshot['package_type'] ?? '') !== (string) $purchase->package_type
+            || bccomp((string) ($snapshot['price_usd'] ?? '0'), '1000.0000', 4) !== 0
+            || (int) ($snapshot['package_id'] ?? 0) !== (int) $correction->from_package_id
+            || (string) ($snapshot['joined_code'] ?? '') !== (string) $correction->from_package_code) {
+            return null;
+        }
+
+        return $correction;
     }
 
     /**
@@ -764,6 +874,7 @@ class GlobalLevelIncomeRecoveryPreview
      * @param  array<string, mixed>  $futureLiability
      * @param  list<array<string, mixed>>  $blocked
      * @param  array<string, mixed>  $creditReconciliation
+     * @param  array<string, mixed>  $excludedCredits
      * @param  list<array<string, mixed>>  $recoveryLines
      */
     private function previewEntitlement(
@@ -779,6 +890,7 @@ class GlobalLevelIncomeRecoveryPreview
         array &$businessDateTotals,
         array &$blocked,
         array &$creditReconciliation,
+        array &$excludedCredits,
         array &$recoveryLines,
         array &$futureLiability
     ): void {
@@ -847,6 +959,22 @@ class GlobalLevelIncomeRecoveryPreview
                     );
                     $this->recordCreditReconciliation($creditReconciliation, $existing);
                     if ($existing['evidence_present']) {
+                        $exclusion = $this->excludedEvidenceContext(
+                            (int) $purchase->id,
+                            $memberId,
+                            $recipient['level'],
+                            $businessDate
+                        );
+                        $this->recordExcludedEvidence(
+                            $excludedCredits,
+                            $exclusion['category'],
+                            (int) $purchase->id,
+                            (string) $purchase->package_code,
+                            $existing['accrual_row_count'],
+                            $existing['ledger_row_count'],
+                            $existing['accrual_amount'],
+                            $existing['ledger_amount']
+                        );
                         $blocked[] = [
                             'source_purchase_id' => (int) $purchase->id,
                             'source_member_id' => (string) $purchase->member_id,
@@ -857,6 +985,7 @@ class GlobalLevelIncomeRecoveryPreview
                             'existing_wallet_ledger_amount' => $existing['ledger_amount'],
                             'existing_legacy_transaction_amount' => $existing['legacy_amount'],
                             'credit_reconciliation' => $existing['credit_classification'],
+                            'exclusion_category' => $exclusion['category'],
                             'reason' => 'Existing commission evidence is present although the recipient was historically ineligible: '.$eligibility['reason'],
                         ];
                     }
@@ -876,6 +1005,7 @@ class GlobalLevelIncomeRecoveryPreview
                     continue;
                 }
 
+                $ruleContext = $this->rules->postingContextFor($purchase, $businessDate);
                 $rate = $this->rules->rateForLevelForPurchase($purchase, $businessDate, $recipient['level']);
                 if ($rate === null || ! $this->rateChartIsApproved($purchase, $businessDate)) {
                     $blocked[] = [
@@ -910,6 +1040,12 @@ class GlobalLevelIncomeRecoveryPreview
                     'business_date' => $businessDate,
                     'level' => $recipient['level'],
                     'entitlement_class' => $entitlementClass,
+                    'commission_rate_percentage' => bcadd($rate, '0', 4),
+                    'commission_rule_mode' => $ruleContext['mode'],
+                    'commission_rule_version_id' => $ruleContext['version']?->id,
+                    'commission_rule_applicability' => $ruleContext['applicability'],
+                    'commission_rule_effective_from' => $ruleContext['effective_from'],
+                    'commission_rule_reason' => $ruleContext['reason'],
                     'expected_commission' => $expected,
                     'already_credited' => $reconciliation['credited'],
                     'unpaid_difference' => $reconciliation['blocked'] ? '0.0000' : $reconciliation['unpaid'],
@@ -1372,7 +1508,7 @@ class GlobalLevelIncomeRecoveryPreview
     }
 
     /**
-     * @return array{credited: string, unpaid: string, blocked: bool, status: string, reason: ?string, credit_classification: ?string, accrual_amount: string, calculated_amount: string, ledger_amount: string, legacy_amount: string, evidence_present: bool}
+     * @return array{credited: string, unpaid: string, blocked: bool, status: string, reason: ?string, credit_classification: ?string, accrual_amount: string, calculated_amount: string, ledger_amount: string, legacy_amount: string, evidence_present: bool, accrual_row_count: int, ledger_row_count: int}
      */
     private function reconcileLine(
         PackagePurchase $purchase,
@@ -1506,6 +1642,8 @@ class GlobalLevelIncomeRecoveryPreview
             'ledger_amount' => $ledgerAmount,
             'legacy_amount' => $legacyAmount,
             'evidence_present' => $evidencePresent,
+            'accrual_row_count' => count($accrualRows),
+            'ledger_row_count' => count($ledgerRows),
         ];
     }
 
@@ -1567,11 +1705,13 @@ class GlobalLevelIncomeRecoveryPreview
      * @param  list<array<string, mixed>>  $blocked
      * @param  array<string, int>  $summary
      * @param  array<string, mixed>  $creditReconciliation
+     * @param  array<string, mixed>  $excludedCredits
      */
     private function auditUnmatchedEvidence(
         array &$blocked,
         array &$summary,
-        array &$creditReconciliation
+        array &$creditReconciliation,
+        array &$excludedCredits
     ): void {
         $orphanLedgerKeys = [];
         foreach ($this->accrualsByLine as $key => $rows) {
@@ -1642,6 +1782,17 @@ class GlobalLevelIncomeRecoveryPreview
                 'ledger_amount' => $ledgerAmount,
                 'legacy_amount' => '0.0000',
             ]);
+            $exclusion = $this->excludedEvidenceContext($purchaseId, $memberId, $level, $businessDate);
+            $this->recordExcludedEvidence(
+                $excludedCredits,
+                $exclusion['category'],
+                $purchaseId,
+                (string) ($purchase?->package_code ?? ''),
+                count($rows),
+                count($ledgerRows),
+                $accrualAmount,
+                $ledgerAmount
+            );
             $orphanLedgerKeys[$ledgerKey] = true;
 
             foreach ($rows as $row) {
@@ -1654,7 +1805,8 @@ class GlobalLevelIncomeRecoveryPreview
                     'existing_accrual_amount' => bcadd((string) $row->amount, '0', 4),
                     'existing_wallet_ledger_amount' => $ledgerAmount,
                     'credit_reconciliation' => $classification,
-                    'reason' => 'Existing credit evidence is outside the reconstructed eligible sponsor-chain line; eligibility requires review.',
+                    'exclusion_category' => $exclusion['category'],
+                    'reason' => $exclusion['reason'],
                 ];
                 $summary['orphaned_package_level_accrual_rows']++;
             }
@@ -1715,6 +1867,23 @@ class GlobalLevelIncomeRecoveryPreview
                 'ledger_amount' => $ledgerAmount,
                 'legacy_amount' => '0.0000',
             ]);
+            $firstItem = $items[0];
+            $exclusion = $this->excludedEvidenceContext(
+                $firstItem['purchase_id'],
+                $firstItem['member_id'],
+                null,
+                $firstItem['business_date']
+            );
+            $this->recordExcludedEvidence(
+                $excludedCredits,
+                $exclusion['category'],
+                $firstItem['purchase_id'],
+                (string) ($this->purchases[$firstItem['purchase_id']]->package_code ?? ''),
+                0,
+                count($items),
+                '0.0000',
+                $ledgerAmount
+            );
             foreach ($items as $item) {
                 $row = $item['row'];
                 $blocked[] = [
@@ -1725,11 +1894,217 @@ class GlobalLevelIncomeRecoveryPreview
                     'reference' => $item['reference'],
                     'existing_wallet_ledger_amount' => bcadd((string) $row->amount, '0', 4),
                     'credit_reconciliation' => $classification,
-                    'reason' => 'Wallet ledger evidence is not paired with a verified package accrual line.',
+                    'exclusion_category' => $exclusion['category'],
+                    'reason' => $exclusion['reason'],
                 ];
                 $summary['orphaned_wallet_ledger_rows']++;
             }
         }
+    }
+
+    /**
+     * @return array{category: string, reason: string}
+     */
+    private function excludedEvidenceContext(
+        int $purchaseId,
+        string $recipientId,
+        ?int $level,
+        ?string $businessDate
+    ): array {
+        $purchase = $this->purchases[$purchaseId] ?? null;
+        if ($purchase === null) {
+            return ['category' => 'source_purchase_missing', 'reason' => 'Credit evidence references no approved source purchase.'];
+        }
+
+        $identity = $this->identityByPurchase[$purchaseId] ?? null;
+        if ($identity === null || $identity['blocked_reason'] !== null) {
+            return [
+                'category' => 'source_package_identity_blocked',
+                'reason' => (string) ($identity['blocked_reason'] ?? 'Source package identity was not resolved.'),
+            ];
+        }
+
+        $entitlement = $this->entitlementByPurchase[$purchaseId] ?? null;
+        if ($entitlement === null || $entitlement['kind'] === 'blocked') {
+            return [
+                'category' => 'source_entitlement_blocked',
+                'reason' => (string) ($entitlement['blocked_reason'] ?? 'Source Level Income entitlement was not resolved.'),
+            ];
+        }
+        if ($entitlement['kind'] === 'missing') {
+            return [
+                'category' => 'source_entitlement_proposed_only',
+                'reason' => 'Credit evidence exists for a purchase without an original entitlement; retroactive policy is not original authorization.',
+            ];
+        }
+
+        $package = $this->packagesById[(int) $purchase->package_id] ?? null;
+        if (! isset($this->corrections[$purchaseId])
+            && ! (bool) ($package?->level_commission_eligible ?? false)) {
+            return [
+                'category' => 'source_purchase_policy_blocked',
+                'reason' => 'Preserved source package policy does not authorize Level Income.',
+            ];
+        }
+
+        $firstDate = $entitlement['kind'] === 'original'
+            ? $entitlement['first_date']
+            : $this->proposedRetroactiveFirstDate($purchase);
+        $days = $entitlement['kind'] === 'original'
+            ? (int) $entitlement['days']
+            : (int) ($identity['chart']['commission_days'] ?? 0);
+        if ($businessDate !== null && $firstDate !== null && $days > 0) {
+            $first = CarbonImmutable::parse($firstDate, $this->timezone())->startOfDay();
+            $last = $first->addDays($days - 1);
+            $date = CarbonImmutable::parse($businessDate, $this->timezone())->startOfDay();
+            if ($date->lessThan($first) || $date->greaterThan($last)) {
+                return [
+                    'category' => 'outside_entitlement_window',
+                    'reason' => 'Credit evidence falls outside the source purchase entitlement accrual window.',
+                ];
+            }
+        }
+
+        if ($level !== null) {
+            $chain = $this->sponsorChain((string) $purchase->member_id);
+            $expectedRecipient = collect($chain['recipients'])->first(
+                fn (array $row): bool => $row['member_id'] === $recipientId && $row['level'] === $level
+            );
+            if ($expectedRecipient === null) {
+                return [
+                    'category' => 'outside_reconstructed_sponsor_chain',
+                    'reason' => 'Recipient and level do not match the sponsor chain reconstructed from the available registration sponsor_id.',
+                ];
+            }
+            if ($businessDate === null) {
+                return ['category' => 'business_date_unavailable', 'reason' => 'Credit evidence has no verifiable business date.'];
+            }
+
+            $eligibility = $this->recipientEligibility($recipientId, $purchase, $businessDate, $level);
+            if ($eligibility['status'] === 'ineligible') {
+                $reason = (string) $eligibility['reason'];
+                $category = str_contains($reason, 'personal activation')
+                    ? 'personal_activation_mismatch'
+                    : (str_contains($reason, 'fewer unlocked levels')
+                        ? 'level_unlock_mismatch'
+                        : (str_contains($reason, 'payment was blocked')
+                            ? 'payment_control_block'
+                            : 'historical_recipient_ineligible'));
+
+                return ['category' => $category, 'reason' => $reason];
+            }
+            if ($eligibility['status'] === 'blocked') {
+                return ['category' => 'historical_eligibility_unverifiable', 'reason' => (string) $eligibility['reason']];
+            }
+        }
+
+        return [
+            'category' => 'eligible_evidence_without_reconstructed_line',
+            'reason' => 'Credit evidence is not represented by a reconstructed eligible line; review source data and rule history.',
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $excludedCredits
+     */
+    private function recordExcludedEvidence(
+        array &$excludedCredits,
+        string $category,
+        int $purchaseId,
+        string $packageCode,
+        int $accrualRows,
+        int $ledgerRows,
+        string $accrualAmount,
+        string $ledgerAmount
+    ): void {
+        $excludedCredits['evidence_group_count']++;
+        $excludedCredits['package_accrual_row_count'] += $accrualRows;
+        $excludedCredits['wallet_ledger_row_count'] += $ledgerRows;
+        $excludedCredits['package_accrual_amount'] = bcadd($excludedCredits['package_accrual_amount'], $accrualAmount, 4);
+        $excludedCredits['wallet_ledger_credit_amount'] = bcadd($excludedCredits['wallet_ledger_credit_amount'], $ledgerAmount, 4);
+
+        $excludedCredits['by_reason'][$category] ??= [
+            'evidence_group_count' => 0,
+            'package_accrual_row_count' => 0,
+            'wallet_ledger_row_count' => 0,
+            'package_accrual_amount' => '0.0000',
+            'wallet_ledger_credit_amount' => '0.0000',
+            'source_purchase_ids' => [],
+        ];
+        $reason =& $excludedCredits['by_reason'][$category];
+        $reason['evidence_group_count']++;
+        $reason['package_accrual_row_count'] += $accrualRows;
+        $reason['wallet_ledger_row_count'] += $ledgerRows;
+        $reason['package_accrual_amount'] = bcadd($reason['package_accrual_amount'], $accrualAmount, 4);
+        $reason['wallet_ledger_credit_amount'] = bcadd($reason['wallet_ledger_credit_amount'], $ledgerAmount, 4);
+        $reason['source_purchase_ids'][$purchaseId] = true;
+        unset($reason);
+
+        $excludedCredits['by_source_purchase'][$purchaseId] ??= [
+            'source_purchase_id' => $purchaseId,
+            'package_code' => $packageCode,
+            'package_identity' => $this->identityByPurchase[$purchaseId]['identity'] ?? 'unknown',
+            'evidence_group_count' => 0,
+            'package_accrual_row_count' => 0,
+            'wallet_ledger_row_count' => 0,
+            'package_accrual_amount' => '0.0000',
+            'wallet_ledger_credit_amount' => '0.0000',
+            'categories' => [],
+        ];
+        $source =& $excludedCredits['by_source_purchase'][$purchaseId];
+        $source['evidence_group_count']++;
+        $source['package_accrual_row_count'] += $accrualRows;
+        $source['wallet_ledger_row_count'] += $ledgerRows;
+        $source['package_accrual_amount'] = bcadd($source['package_accrual_amount'], $accrualAmount, 4);
+        $source['wallet_ledger_credit_amount'] = bcadd($source['wallet_ledger_credit_amount'], $ledgerAmount, 4);
+        $source['categories'][$category] = true;
+        unset($source);
+    }
+
+    private function emptyExcludedCreditSummary(): array
+    {
+        return [
+            'evidence_group_count' => 0,
+            'package_accrual_row_count' => 0,
+            'wallet_ledger_row_count' => 0,
+            'package_accrual_amount' => '0.0000',
+            'wallet_ledger_credit_amount' => '0.0000',
+            'eligible_line_matched_amount' => '0.0000',
+            'matched_credit_outside_eligible_lines_amount' => '0.0000',
+            'by_reason' => [],
+            'by_source_purchase' => [],
+        ];
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $blocked
+     * @return array<string, array{record_count: int, source_purchase_ids: list<int>, recipient_member_ids: list<string>}>
+     */
+    private function blockedReasonSummary(array $blocked): array
+    {
+        $summary = [];
+        foreach ($blocked as $row) {
+            $reason = (string) ($row['reason'] ?? 'Unspecified blocked record.');
+            $summary[$reason] ??= [
+                'record_count' => 0,
+                'source_purchase_ids' => [],
+                'recipient_member_ids' => [],
+            ];
+            $summary[$reason]['record_count']++;
+            if (isset($row['source_purchase_id'])) {
+                $summary[$reason]['source_purchase_ids'][(int) $row['source_purchase_id']] = true;
+            }
+            if (isset($row['recipient_member_id'])) {
+                $summary[$reason]['recipient_member_ids'][(string) $row['recipient_member_id']] = true;
+            }
+        }
+        foreach ($summary as &$row) {
+            $row['source_purchase_ids'] = array_values(array_map('intval', array_keys($row['source_purchase_ids'])));
+            $row['recipient_member_ids'] = array_values(array_map('strval', array_keys($row['recipient_member_ids'])));
+        }
+        unset($row);
+
+        return $summary;
     }
 
     private function indexLegacyRows(): void
