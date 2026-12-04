@@ -355,6 +355,7 @@ class GlobalLevelIncomeRecoveryActions
                     $accrual = PackageLevelAccrual::query()->create([
                         'reference' => $reference,
                         'idempotency_key' => $idempotencyKey,
+                        'accrual_type' => 'recovery_adjustment',
                         'package_purchase_id' => $purchaseId,
                         'member_id' => $memberId,
                         'member_name' => (string) $member->member_name,

@@ -666,11 +666,19 @@ class SevenPackageFinancialGenerationVerifier
         $dupBefore = PackageLevelAccrual::query()
             ->where('package_purchase_id', $purchase->id)
             ->whereDate('business_date', $first->toDateString())
+            ->when(
+                Schema::hasColumn('package_level_accruals', 'accrual_type'),
+                fn ($query) => $query->where('accrual_type', 'base')
+            )
             ->count();
         $this->runDaily($first->toDateString());
         $dupAfter = PackageLevelAccrual::query()
             ->where('package_purchase_id', $purchase->id)
             ->whereDate('business_date', $first->toDateString())
+            ->when(
+                Schema::hasColumn('package_level_accruals', 'accrual_type'),
+                fn ($query) => $query->where('accrual_type', 'base')
+            )
             ->count();
         $dupOk = $dupBefore === $dupAfter;
         if (! $dupOk) {

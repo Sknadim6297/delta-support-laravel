@@ -43,7 +43,7 @@ class AuditPostedFinancialCycle extends Command
             ['Index', 'Present'],
             [
                 ['package_roi_purchase_date_unique', $report['unique_indexes']['roi'] ? 'yes' : 'NO'],
-                ['package_level_purchase_member_date_unique', $report['unique_indexes']['level'] ? 'yes' : 'NO'],
+                ['package_level_purchase_member_date_type_unique', $report['unique_indexes']['level'] ? 'yes' : 'NO'],
                 ['wallet_ledger_entries_reference_unique', $report['unique_indexes']['ledger_reference'] ? 'yes' : 'NO'],
                 ['wallet_ledger_entries_idempotency_key_unique', $report['unique_indexes']['ledger_idempotency'] ? 'yes' : 'NO'],
             ]

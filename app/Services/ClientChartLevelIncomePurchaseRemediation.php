@@ -561,6 +561,7 @@ class ClientChartLevelIncomePurchaseRemediation
             PackageLevelAccrual::query()->create([
                 'reference' => $row['reference'],
                 'idempotency_key' => $key,
+                'accrual_type' => 'recovery_adjustment',
                 'package_purchase_id' => (int) $row['purchase_id'],
                 'member_id' => $member->member_id,
                 'member_name' => $member->member_name,

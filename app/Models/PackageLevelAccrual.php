@@ -10,6 +10,7 @@ class PackageLevelAccrual extends Model
     protected $fillable = [
         'reference',
         'idempotency_key',
+        'accrual_type',
         'package_purchase_id',
         'member_id',
         'member_name',

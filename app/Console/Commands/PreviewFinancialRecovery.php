@@ -130,7 +130,7 @@ class PreviewFinancialRecovery extends Command
         $this->newLine();
         $this->table(['Unique index', 'Present'], [
             ['package_roi_purchase_date_unique', $report['unique_indexes']['roi'] ? 'yes' : 'no'],
-            ['package_level_purchase_member_date_unique', $report['unique_indexes']['level'] ? 'yes' : 'no'],
+            ['package_level_purchase_member_date_type_unique', $report['unique_indexes']['level'] ? 'yes' : 'no'],
             ['wallet_ledger_entries_reference_unique', $report['unique_indexes']['ledger_reference'] ? 'yes' : 'no'],
             ['wallet_ledger_entries_idempotency_key_unique', $report['unique_indexes']['ledger_idempotency'] ? 'yes' : 'no'],
         ]);

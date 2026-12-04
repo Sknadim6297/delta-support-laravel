@@ -354,7 +354,7 @@ class GlobalLevelIncomeRecoveryPreview
             'warnings' => $warnings,
             'totals' => $totals,
             'existing_credit_reconciliation' => $creditReconciliation + [
-                'note' => 'Matched requires one exact normal accrual/credit pair, or one normal pair plus one exact PLVL-REM difference-adjustment pair, for the same purchase, recipient, level, and business date. Duplicate base rows, duplicate adjustments, or unmatched references remain blocked.',
+                'note' => 'Matched requires one exact normal accrual/credit pair, or one normal pair plus one exact PLVL-REM/PLVL-PREM difference-adjustment pair, for the same purchase, recipient, level, and business date. Duplicate base rows, duplicate adjustments, or unmatched references remain blocked.',
             ],
             'existing_credits' => [
                 'package_level_accrual_amount' => $this->sumAccruedAmounts(),
@@ -1609,7 +1609,11 @@ class GlobalLevelIncomeRecoveryPreview
                 && $parsed['purchase_id'] === (int) $purchase->id
                 && $parsed['member_id'] === $memberId
                 && $parsed['business_date'] === $businessDate
-                && str_starts_with((string) $row->reference, 'PLVL-REM-')) {
+                && (
+                    ($row->accrual_type ?? null) === 'recovery_adjustment'
+                    || str_starts_with((string) $row->reference, 'PLVL-REM-')
+                    || str_starts_with((string) $row->reference, 'PLVL-PREM-')
+                )) {
                 $adjustmentAccrualRows[] = $row;
             } else {
                 $baseAccrualRows[] = $row;

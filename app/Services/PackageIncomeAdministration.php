@@ -277,7 +277,7 @@ class PackageIncomeAdministration
         );
         $items[] = $this->item(
             'Duplicate protection',
-            $reconciliation['duplicate_references'] === 0 && $this->uniqueIndex('package_roi_accruals', 'package_roi_purchase_date_unique') && $this->uniqueIndex('package_level_accruals', 'package_level_purchase_member_date_unique'),
+            $reconciliation['duplicate_references'] === 0 && $this->uniqueIndex('package_roi_accruals', 'package_roi_purchase_date_unique') && $this->uniqueIndex('package_level_accruals', 'package_level_purchase_member_date_type_unique'),
             'Accrual tables have unique purchase and date indexes, and no duplicate legacy references were found.',
             'A duplicate reference or a missing accrual unique index was found.'
         );

@@ -63,7 +63,7 @@ class PostedFinancialCycleAudit
             ],
             'unique_indexes' => [
                 'roi' => $this->hasUniqueIndex('package_roi_accruals', 'package_roi_purchase_date_unique'),
-                'level' => $this->hasUniqueIndex('package_level_accruals', 'package_level_purchase_member_date_unique'),
+                'level' => $this->hasUniqueIndex('package_level_accruals', 'package_level_purchase_member_date_type_unique'),
                 'ledger_reference' => $this->hasUniqueIndex('wallet_ledger_entries', 'wallet_ledger_entries_reference_unique'),
                 'ledger_idempotency' => $this->hasUniqueIndex('wallet_ledger_entries', 'wallet_ledger_entries_idempotency_key_unique'),
             ],
@@ -109,10 +109,14 @@ class PostedFinancialCycleAudit
             ->groupBy('package_purchase_id')
             ->havingRaw('COUNT(*) > 1')
             ->get();
+        $duplicateLevelColumns = ['package_purchase_id', 'member_id'];
+        if (Schema::hasColumn('package_level_accruals', 'accrual_type')) {
+            $duplicateLevelColumns[] = 'accrual_type';
+        }
         $dupLevel = DB::table('package_level_accruals')
-            ->select('package_purchase_id', 'member_id', DB::raw('COUNT(*) as c'))
+            ->select([...$duplicateLevelColumns, DB::raw('COUNT(*) as c')])
             ->whereDate('business_date', $date)
-            ->groupBy('package_purchase_id', 'member_id')
+            ->groupBy(...$duplicateLevelColumns)
             ->havingRaw('COUNT(*) > 1')
             ->get();
         $dupLedger = DB::table('wallet_ledger_entries')

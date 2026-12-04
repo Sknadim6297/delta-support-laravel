@@ -313,7 +313,11 @@ class FinancialRecoveryPreview
         }
 
         $duplicateRoi = $this->duplicateCount('package_roi_accruals', ['package_purchase_id', 'business_date'], $businessDate);
-        $duplicateLevel = $this->duplicateCount('package_level_accruals', ['package_purchase_id', 'member_id', 'business_date'], $businessDate);
+        $duplicateLevelColumns = ['package_purchase_id', 'member_id', 'business_date'];
+        if (Schema::hasColumn('package_level_accruals', 'accrual_type')) {
+            $duplicateLevelColumns[] = 'accrual_type';
+        }
+        $duplicateLevel = $this->duplicateCount('package_level_accruals', $duplicateLevelColumns, $businessDate);
 
         $summary = [
             'business_date' => $businessDate,

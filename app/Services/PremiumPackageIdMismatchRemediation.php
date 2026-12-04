@@ -1124,6 +1124,10 @@ class PremiumPackageIdMismatchRemediation
         PackageLevelAccrual::query()->create([
             'reference' => $row['reference'],
             'idempotency_key' => $key,
+            'accrual_type' => (
+                str_starts_with((string) $row['reference'], 'PLVL-REM-')
+                || str_starts_with((string) $row['reference'], 'PLVL-PREM-')
+            ) ? 'recovery_adjustment' : 'base',
             'package_purchase_id' => (int) $row['purchase_id'],
             'member_id' => $member->member_id,
             'member_name' => $member->member_name,
