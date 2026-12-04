@@ -5,8 +5,6 @@ namespace App\Http\Controllers;
 use App\Models\Member;
 use App\Models\Investment;
 use App\Models\InvestmentWithdrawal;
-use App\Models\LevelCommissionTransaction;
-use App\Models\PackageLevelAccrual;
 use App\Models\PackageRoiAccrual;
 use App\Models\RoiTransaction;
 use App\Services\MailDeliveryNotice;
@@ -310,8 +308,8 @@ class MemberController extends Controller
                     4
                 ),
                 'levelIncome' => (float) bcadd(
-                    (string) LevelCommissionTransaction::where('member_id', $member->member_id)->sum('income_amount'),
-                    (string) PackageLevelAccrual::where('member_id', $member->member_id)->sum('amount'),
+                    app(\App\Services\FinancialHistoryQuery::class)->levelIncomeTotal($member->member_id),
+                    '0',
                     4
                 ),
                 'salaryIncome' => 0,

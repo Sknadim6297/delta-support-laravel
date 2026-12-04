@@ -6,6 +6,7 @@ use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Collection;
 
 class FinancialHistoryQuery
 {
@@ -65,24 +66,94 @@ class FinancialHistoryQuery
         return bcadd($total, '0', 4);
     }
 
-    public function levelIncome(?string $memberId, string $search = '', int $perPage = 10): LengthAwarePaginator
+    public function levelIncome(
+        ?string $memberId,
+        string $search = '',
+        int $perPage = 10,
+        ?string $fromDate = null,
+        ?string $toDate = null,
+        ?int $level = null,
+    ): LengthAwarePaginator
     {
+        return $this->levelIncomeQuery($memberId, $search, $fromDate, $toDate, $level)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->paginate($perPage)
+            ->withQueryString();
+    }
+
+    public function levelIncomeTotal(
+        ?string $memberId,
+        ?string $fromDate = null,
+        ?string $toDate = null,
+        ?int $level = null,
+    ): string {
+        return bcadd((string) $this->levelIncomeQuery($memberId, '', $fromDate, $toDate, $level)->sum('income_amount'), '0', 4);
+    }
+
+    public function levelIncomeTodayTotal(?string $memberId, string $businessDate): string
+    {
+        return $this->levelIncomeTotal($memberId, $businessDate, $businessDate);
+    }
+
+    /**
+     * The level selector must include levels present in both history stores.
+     *
+     * @return Collection<int, int>
+     */
+    public function levelIncomeLevels(?string $memberId): Collection
+    {
+        return $this->levelIncomeQuery($memberId)
+            ->whereNotNull('level')
+            ->distinct()
+            ->orderBy('level')
+            ->pluck('level');
+    }
+
+    /**
+     * Combined legacy and package Level Income rows, suitable for filtered exports.
+     */
+    public function levelIncomeQuery(
+        ?string $memberId,
+        string $search = '',
+        ?string $fromDate = null,
+        ?string $toDate = null,
+        ?int $level = null,
+    ): Builder {
         $legacy = DB::table('level_commission_transactions')->select([
-            'id', 'reference', 'member_id', 'member_name', 'from_member_id', 'level', 'income_amount', 'business_date', 'created_at',
-        ])->selectRaw("'Not linked to a package' as package_label")->selectRaw("'' as origin_label");
+            'reference', 'member_id', 'member_name', 'from_member_id', 'level', 'income_amount',
+            'business_date', 'created_at', 'on_amount',
+        ])->selectRaw('(id * 2) as id')
+            ->selectRaw("'Not linked to a package' as package_label")
+            ->selectRaw("'legacy' as income_source")
+            ->selectRaw("'' as origin_label")
+            ->selectRaw('COALESCE(business_date, DATE(created_at)) as report_date');
         $package = DB::table('package_level_accruals')->select([
-            'id', 'reference', 'member_id', 'member_name', 'from_member_id', 'level', 'amount as income_amount', 'business_date', 'created_at', 'package_name as package_label',
-        ])->selectRaw($this->originLabel('package_level_accruals'));
+            'reference', 'member_id', 'member_name', 'from_member_id', 'level',
+            'amount as income_amount', 'business_date', 'created_at', 'pool_amount as on_amount',
+        ])->selectRaw('(id * 2 + 1) as id')
+            ->selectRaw('package_name as package_label')
+            ->selectRaw("'package' as income_source")
+            ->selectRaw($this->originLabel('package_level_accruals'))
+            ->selectRaw('business_date as report_date')
+            ->where('status', 'accrued');
         $this->excludeDemonstration($legacy);
         $this->excludeDemonstration($package);
         $this->restrict($legacy, $memberId, $search);
         $this->restrict($package, $memberId, $search, ['from_member_id', 'from_member_name']);
 
-        return DB::query()->fromSub($legacy->unionAll($package), 'history')
-            ->orderByDesc('created_at')
-            ->orderByDesc('id')
-            ->paginate($perPage)
-            ->withQueryString();
+        $query = DB::query()->fromSub($legacy->unionAll($package), 'history');
+        if ($fromDate !== null) {
+            $query->whereDate('report_date', '>=', $fromDate);
+        }
+        if ($toDate !== null) {
+            $query->whereDate('report_date', '<=', $toDate);
+        }
+        if ($level !== null) {
+            $query->where('level', $level);
+        }
+
+        return $query;
     }
 
     /**

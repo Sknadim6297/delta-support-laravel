@@ -5,12 +5,17 @@ namespace Tests\Feature;
 use App\Models\LevelCommissionTransaction;
 use App\Models\Investment;
 use App\Models\Member;
+use App\Models\Package;
+use App\Models\PackageLevelAccrual;
 use App\Models\Rank;
 use App\Models\RankAchievement;
 use App\Models\RoiTransaction;
 use App\Models\User;
+use App\Models\WalletLedgerEntry;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class MemberReportTest extends TestCase
@@ -255,6 +260,178 @@ class MemberReportTest extends TestCase
         ]))->assertOk()
             ->assertSeeText('66')
             ->assertSeeText('Total Amount (USDT)');
+    }
+
+    public function test_member_level_income_report_includes_two_package_credits_and_reconciles_to_ledger(): void
+    {
+        CarbonImmutable::setTestNow('2026-12-04 12:00:00');
+        $member = $this->member('ST100043');
+        $package = Package::query()->create([
+            'code' => 'DST-ROI-002',
+            'package_type' => Package::TYPE_ROI,
+            'name' => 'Gold',
+            'price_usd' => '100.0000',
+            'denomination' => 'USDT',
+            'roi_eligible' => true,
+            'level_commission_eligible' => true,
+            'is_active' => true,
+            'sort_order' => 1,
+        ]);
+        $purchaseId = DB::table('package_purchases')->insertGetId([
+            'id' => 47,
+            'reference' => 'PUR-ST100043-47',
+            'idempotency_key' => (string) Str::uuid(),
+            'member_id' => 'ST100043',
+            'package_id' => $package->id,
+            'package_code' => 'DST-ROI-002',
+            'package_name' => 'Gold',
+            'price_usd' => '100.0000',
+            'payment_reference' => 'PAY-ST100043-47',
+            'status' => 'approved',
+            'submitted_at' => '2026-11-24 12:00:00',
+            'reviewed_at' => '2026-11-24 12:00:00',
+            'created_at' => '2026-11-24 12:00:00',
+            'updated_at' => '2026-11-24 12:00:00',
+        ]);
+        $calculatedPurchaseId = DB::table('package_purchases')->insertGetId([
+            'reference' => 'PUR-ST100043-48',
+            'idempotency_key' => (string) Str::uuid(),
+            'member_id' => 'ST100043',
+            'package_id' => $package->id,
+            'package_code' => 'DST-ROI-002',
+            'package_name' => 'Gold',
+            'price_usd' => '100.0000',
+            'payment_reference' => 'PAY-ST100043-48',
+            'status' => 'approved',
+            'submitted_at' => '2026-11-24 12:00:00',
+            'reviewed_at' => '2026-11-24 12:00:00',
+            'created_at' => '2026-11-24 12:00:00',
+            'updated_at' => '2026-11-24 12:00:00',
+        ]);
+
+        foreach ([
+            '2026-12-03' => 'PLVL-47-ST100043-20261203',
+            '2026-12-04' => 'PLVL-47-ST100043-20261204',
+        ] as $date => $reference) {
+            PackageLevelAccrual::query()->create([
+                'reference' => $reference,
+                'idempotency_key' => '47|ST100043|'.$date,
+                'package_purchase_id' => $purchaseId,
+                'member_id' => $member->member_id,
+                'member_name' => $member->member_name,
+                'from_member_id' => 'ST100066',
+                'from_member_name' => 'Gold purchaser',
+                'level' => 1,
+                'package_code' => 'DST-ROI-002',
+                'package_name' => 'Gold',
+                'business_date' => $date,
+                'pool_amount' => '0.2400',
+                'rate_percentage' => '25.0000',
+                'amount' => '0.0600',
+                'status' => 'accrued',
+                'created_at' => $date === '2026-12-03' ? '2026-12-10 00:10:00' : '2026-12-04 00:10:00',
+                'updated_at' => $date === '2026-12-03' ? '2026-12-10 00:10:00' : '2026-12-04 00:10:00',
+            ]);
+        }
+        PackageLevelAccrual::query()->create([
+            'reference' => 'PLVL-CALCULATED-NOT-PAID',
+            'idempotency_key' => $calculatedPurchaseId.'|ST100043|2026-12-04',
+            'package_purchase_id' => $calculatedPurchaseId,
+            'member_id' => $member->member_id,
+            'member_name' => $member->member_name,
+            'from_member_id' => 'ST100066',
+            'from_member_name' => 'Gold purchaser',
+            'level' => 1,
+            'package_code' => 'DST-ROI-002',
+            'package_name' => 'Gold',
+            'business_date' => '2026-12-04',
+            'pool_amount' => '0.2400',
+            'rate_percentage' => '25.0000',
+            'amount' => '9.0000',
+            'status' => 'calculated',
+        ]);
+
+        $member->forceFill(['working_wallet_amount' => '0.1200'])->saveQuietly();
+        foreach ([
+            '2026-12-03 00:10:00',
+            '2026-12-04 00:10:00',
+        ] as $index => $createdAt) {
+            WalletLedgerEntry::query()->create([
+                'wallet' => 'working',
+                'direction' => 'credit',
+                'amount' => '0.0600',
+                'denomination' => 'USDT',
+                'member_id' => $member->member_id,
+                'reference' => 'PLVL-47-ST100043-'.($index === 0 ? '20261203' : '20261204'),
+                'idempotency_key' => (string) Str::uuid(),
+                'package_purchase_id' => $purchaseId,
+                'actor' => 'test',
+                'reason' => 'Isolated reporting regression fixture',
+                'created_at' => $createdAt,
+            ]);
+        }
+
+        $this->assertSame(
+            '0.1200',
+            bcadd((string) DB::table('wallet_ledger_entries')
+                ->where('member_id', $member->member_id)
+                ->where('wallet', 'working')
+                ->where('direction', 'credit')
+                ->where('package_purchase_id', $purchaseId)
+                ->sum('amount'), '0', 4)
+        );
+        $this->assertSame(
+            '0.1200',
+            app(\App\Services\FinancialHistoryQuery::class)->levelIncomeTotal($member->member_id)
+        );
+        $this->assertSame(
+            '0.0600',
+            app(\App\Services\FinancialHistoryQuery::class)->levelIncomeTodayTotal($member->member_id, '2026-12-04')
+        );
+
+        $this->memberSession($member);
+        $this->get(route('member.reports.level-income'))
+            ->assertOk()
+            ->assertSeeText('PLVL-47-ST100043-20261203')
+            ->assertSeeText('PLVL-47-ST100043-20261204')
+            ->assertSee('<p class="ds-stat-value">USDT 0.1200</p>', false)
+            ->assertSeeText('0.0600')
+            ->assertDontSeeText('PLVL-CALCULATED-NOT-PAID');
+
+        $this->get(route('member.reports.level-income', [
+            'level' => 1,
+            'from_date' => '2026-12-04',
+            'to_date' => '2026-12-04',
+        ]))->assertOk()
+            ->assertSeeText('PLVL-47-ST100043-20261204')
+            ->assertDontSeeText('PLVL-47-ST100043-20261203')
+            ->assertSee('<p class="ds-stat-value">USDT 0.0600</p>', false);
+
+        $export = $this->get(route('member.reports.level-income.export', [
+            'from_date' => '2026-12-03',
+            'to_date' => '2026-12-04',
+        ]));
+        $export->assertOk();
+        $exportContent = $export->streamedContent();
+        $this->assertStringContainsString('PLVL-47-ST100043-20261203', $exportContent);
+        $this->assertStringContainsString('PLVL-47-ST100043-20261204', $exportContent);
+        $this->assertSame(2, substr_count($exportContent, '0.0600'));
+        $filteredExport = $this->get(route('member.reports.level-income.export', [
+            'level' => 1,
+            'from_date' => '2026-12-04',
+            'to_date' => '2026-12-04',
+        ]));
+        $filteredExport->assertOk();
+        $filteredContent = $filteredExport->streamedContent();
+        $this->assertStringContainsString('PLVL-47-ST100043-20261204', $filteredContent);
+        $this->assertStringNotContainsString('PLVL-47-ST100043-20261203', $filteredContent);
+        $this->assertSame(0, LevelCommissionTransaction::query()->count());
+        $this->get(route('member.eligibility'))
+            ->assertOk()
+            ->assertSeeText('Level Income credited')
+            ->assertSeeText('Daily USDT 0.0600')
+            ->assertSeeText('USDT 0.1200');
+        CarbonImmutable::setTestNow();
     }
 
     public function test_all_paginated_member_reports_use_shared_pagination_and_preserve_filters(): void

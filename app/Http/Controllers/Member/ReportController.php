@@ -4,15 +4,15 @@ namespace App\Http\Controllers\Member;
 
 use App\Http\Controllers\Controller;
 use App\Models\Investment;
-use App\Models\LevelCommissionTransaction;
 use App\Models\Member;
 use App\Models\RankAchievement;
 use App\Models\RoiTransaction;
+use App\Services\FinancialHistoryQuery;
 use App\Services\RankService;
 use App\Services\ReportSummaryService;
 use App\Support\QueryDate;
 use Illuminate\Http\Request;
-use Illuminate\Http\Response;
+use Symfony\Component\HttpFoundation\Response;
 use Illuminate\View\View;
 
 class ReportController extends Controller
@@ -55,25 +55,15 @@ class ReportController extends Controller
     public function levelIncomeReport(
         Request $request,
         RankService $rankService,
-        ReportSummaryService $summaryService,
+        FinancialHistoryQuery $history,
         \App\Services\ReferralLevelEligibility $eligibility,
     ): View {
         $member = $this->currentMember($request);
-        $query = $this->levelIncomeQuery($member, $request);
+        $fromDate = QueryDate::day($request->query('from_date'))?->toDateString();
+        $toDate = QueryDate::day($request->query('to_date'))?->toDateString();
         $level = $request->filled('level') ? (int) $request->query('level') : null;
-        $totalAmount = $summaryService->levelCommissionReportTotal(
-            $member->member_id,
-            $level,
-            $this->dateKey($request, 'from_date'),
-            $this->dateKey($request, 'to_date'),
-        ) ?? (string) (clone $query)->sum('income_amount');
-        $totalAmount = $this->formatDecimalAmount($totalAmount);
-        $levels = LevelCommissionTransaction::query()
-            ->where('member_id', $member->member_id)
-            ->whereNotNull('level')
-            ->distinct()
-            ->orderBy('level')
-            ->pluck('level');
+        $totalAmount = $history->levelIncomeTotal($member->member_id, $fromDate, $toDate, $level);
+        $levels = $history->levelIncomeLevels($member->member_id);
         $rankData = $rankService->calculateForMember($member);
         $commissionEligibility = $eligibility->forMember($member->member_id);
         $unlockedCommissionLevels = (int) $commissionEligibility['unlocked_levels'];
@@ -84,7 +74,14 @@ class ReportController extends Controller
 
         return view('member.reports.level-income', [
             'member' => $member,
-            'transactions' => $query->latest()->paginate(10)->withQueryString(),
+            'transactions' => $history->levelIncome(
+                $member->member_id,
+                '',
+                10,
+                $fromDate,
+                $toDate,
+                $level
+            ),
             'totalAmount' => $totalAmount,
             'levels' => $levels,
             'rankData' => $rankData,
@@ -95,18 +92,28 @@ class ReportController extends Controller
 
     public function exportLevelIncomeReport(Request $request): Response
     {
-        $transactions = $this->levelIncomeQuery($this->currentMember($request), $request);
+        $member = $this->currentMember($request);
+        $transactions = app(FinancialHistoryQuery::class)->levelIncomeQuery(
+            $member->member_id,
+            '',
+            QueryDate::day($request->query('from_date'))?->toDateString(),
+            QueryDate::day($request->query('to_date'))?->toDateString(),
+            $request->filled('level') ? (int) $request->query('level') : null
+        );
 
         return $this->csvResponse('level-commission-report-' . now()->format('Y-m-d') . '.csv', [
-            'Serial No', 'Income Amount (USDT)', 'On Amount (USDT)', 'From Member ID', 'From Level', 'Date',
-        ], $transactions, function (LevelCommissionTransaction $transaction, int $index): array {
+            'Serial No', 'Reference', 'Income Amount (USDT)', 'On Amount (USDT)', 'From Member ID', 'From Level', 'Date',
+        ], $transactions, function (object $transaction, int $index): array {
             return [
                 $index + 1,
+                $transaction->reference,
                 $this->formatUsdt($transaction->income_amount),
                 $this->formatUsdt($transaction->on_amount),
                 $transaction->from_member_id,
                 $transaction->level,
-                $transaction->created_at?->format('d-M-Y'),
+                $transaction->report_date
+                    ? \Carbon\CarbonImmutable::parse((string) $transaction->report_date)->format('d-M-Y')
+                    : '',
             ];
         });
     }
@@ -139,21 +146,6 @@ class ReportController extends Controller
             });
 
         $this->applyDateFilters($query, $request);
-
-        return $query;
-    }
-
-    private function levelIncomeQuery(Member $member, Request $request)
-    {
-        $query = LevelCommissionTransaction::query()
-            ->where('member_id', $member->member_id)
-            ->select(['id', 'member_id', 'member_name', 'from_member_id', 'level', 'income_amount', 'on_amount', 'created_at']);
-
-        $this->applyDateFilters($query, $request);
-
-        if ($request->filled('level')) {
-            $query->where('level', $request->query('level'));
-        }
 
         return $query;
     }

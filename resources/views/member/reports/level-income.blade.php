@@ -64,7 +64,7 @@
                     <span class="ds-level-chip {{ $access['unlocked'] ? 'level-unlocked' : 'level-locked' }}">L{{ $access['level'] }}</span>
                 @endforeach
             </div>
-            <p class="ds-report-note">Locked levels are not eligible for Level Commission. Locked commission levels are skipped (no spillover). This report lists stored LevelCommissionTransaction rows only — it does not double-count PackageLevelAccrual ledger credits.</p>
+            <p class="ds-report-note">Locked levels are not eligible for Level Commission. Locked commission levels are skipped (no spillover). This report combines legacy commissions with posted package Level Income accruals; calculated-only rows are excluded.</p>
         </div>
     </section>
     @endisset
@@ -78,6 +78,7 @@
                 <thead>
                     <tr>
                         <th>Serial No</th>
+                        <th>Reference</th>
                         <th>Member ID</th>
                         <th>Name</th>
                         <th>Income Amount (USDT)</th>
@@ -91,17 +92,18 @@
                     @forelse ($transactions as $transaction)
                         <tr>
                             <td>{{ $transactions->firstItem() + $loop->index }}</td>
+                            <td>{{ $transaction->reference }}</td>
                             <td>{{ $transaction->member_id }}</td>
                             <td>{{ $transaction->member_name }}</td>
                             <td>{{ \App\Support\MoneyDisplay::usdt($transaction->income_amount) }}</td>
                             <td>{{ \App\Support\MoneyDisplay::usdt($transaction->on_amount) }}</td>
                             <td>{{ $transaction->from_member_id }}</td>
                             <td>{{ $transaction->level }}</td>
-                            <td>{{ $transaction->created_at?->format('d-M-Y') }}</td>
+                            <td>{{ $transaction->report_date ? \Carbon\CarbonImmutable::parse((string) $transaction->report_date)->format('d-M-Y') : '' }}</td>
                         </tr>
                     @empty
                         <tr>
-                            <td colspan="8">No level commission transactions found.</td>
+                            <td colspan="9">No level commission transactions found.</td>
                         </tr>
                     @endforelse
                 </tbody>

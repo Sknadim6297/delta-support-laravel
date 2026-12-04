@@ -148,6 +148,7 @@ class WalletController extends Controller
         Request $request,
         ReferralLevelEligibility $eligibility,
         \App\Services\LevelIncomeRuleResolver $resolver,
+        FinancialHistoryQuery $history,
     ): View {
         $member = $this->member($request);
         $summary = $eligibility->forMember($member->member_id);
@@ -158,15 +159,10 @@ class WalletController extends Controller
             ->paginate(10, ['member_id', 'member_name']);
         $qualifyingIds = $eligibility->qualifyingIdsAmong($directs->pluck('member_id')->all());
 
-        $levelIncomeTotal = \App\Models\PackageLevelAccrual::query()
-            ->where('member_id', $member->member_id)
-            ->where('status', 'accrued')
-            ->sum('amount');
-        $levelIncomeToday = \App\Models\PackageLevelAccrual::query()
-            ->where('member_id', $member->member_id)
-            ->where('status', 'accrued')
-            ->whereDate('business_date', now()->toDateString())
-            ->sum('amount');
+        $levelIncomeTotal = $history->levelIncomeTotal($member->member_id);
+        $levelIncomeToday = $history->levelIncomeTodayTotal($member->member_id, now(
+            (string) config('deltasupport.package_income.timezone', 'Asia/Kolkata')
+        )->toDateString());
 
         return view('member.finance.eligibility', [
             'member' => $member,
@@ -187,8 +183,8 @@ class WalletController extends Controller
             'nextUnlock' => $summary['next_unlock'] ?? null,
             'status' => $eligibility->statusLabel($summary['unlocked_levels']),
             'rateChart' => $resolver->rateChart(),
-            'levelIncomeTotal' => bcadd((string) $levelIncomeTotal, '0', 4),
-            'levelIncomeToday' => bcadd((string) $levelIncomeToday, '0', 4),
+            'levelIncomeTotal' => $levelIncomeTotal,
+            'levelIncomeToday' => $levelIncomeToday,
             'referralUrl' => route('member.register', ['sponsor_id' => $member->member_id]),
             'directs' => $directs,
             'qualifyingIds' => $qualifyingIds,
