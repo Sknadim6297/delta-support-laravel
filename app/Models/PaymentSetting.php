@@ -54,8 +54,8 @@ class PaymentSetting extends Model
         if ($address === '' || self::isPlaceholder($address) || self::containsSecret($address)) {
             $errors['receiving_address'] = 'Enter the public receiving address. Do not store a private key or seed phrase.';
         }
-        if ($instructions === '' || stripos($instructions, 'USD package amount') !== false || self::containsSecret($instructions)) {
-            $errors['instructions'] = 'Payment instructions must tell the member to send the exact USDT amount on the configured network.';
+        if (! self::instructionsAreUsable($instructions)) {
+            $errors['instructions'] = 'Payment instructions must tell the member to send the exact USDT package amount on the configured network. Do not enter a bare package price such as 50.';
         }
         if (trim((string) $this->qr_image_path) === '') {
             $errors['qr_image'] = 'Upload a JPG, PNG, or WebP payment QR before enabling submissions.';
@@ -81,5 +81,38 @@ class PaymentSetting extends Model
     public static function containsSecret(string $value): bool
     {
         return preg_match('/private key|seed phrase|mnemonic/i', $value) === 1;
+    }
+
+    /**
+     * Member-facing copy for the purchase page. Never surface a bare hardcoded amount
+     * (e.g. production row instructions = "50") as the amount to send.
+     */
+    public function memberFacingInstructions(): string
+    {
+        $instructions = trim((string) $this->instructions);
+
+        return self::instructionsAreUsable($instructions)
+            ? $instructions
+            : self::USDT_INSTRUCTION;
+    }
+
+    public static function instructionsAreUsable(string $instructions): bool
+    {
+        $instructions = trim($instructions);
+        if ($instructions === '' || self::containsSecret($instructions)) {
+            return false;
+        }
+        if (stripos($instructions, 'USD package amount') !== false) {
+            return false;
+        }
+        // Reject bare prices such as "50" / "50.0000" that were mistaken for instructions.
+        if (preg_match('/^\d+(\.\d+)?$/', $instructions) === 1) {
+            return false;
+        }
+        if (stripos($instructions, 'USDT') === false) {
+            return false;
+        }
+
+        return true;
     }
 }

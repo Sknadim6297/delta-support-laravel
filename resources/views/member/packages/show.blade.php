@@ -84,20 +84,23 @@
                     <div><dt>Available to spend</dt><dd>{{ \App\Support\MoneyDisplay::usdt($spendAvailable) }}</dd></div>
                     <div><dt>Reserved</dt><dd>{{ \App\Support\MoneyDisplay::usdt(bcadd((string) $workingReserved, (string) $roiReserved, 4)) }}</dd></div>
                 </dl>
-                <form class="ds-pay-form" method="POST" action="{{ route('member.packages.purchase', $package) }}">
+                <form class="ds-pay-form" method="POST" action="{{ route('member.packages.purchase', $package) }}" data-funding="wallet">
                     @csrf
                     <input type="hidden" name="funding_source" value="wallet">
                     <input type="hidden" name="funding_wallet" value="wallet">
                     <input type="hidden" name="wallet_idempotency_key" value="{{ $walletIdempotencyKey }}">
                     <p><strong>Funding:</strong> Wallet balance</p>
                     <p>Amount to reserve: {{ \App\Support\MoneyDisplay::usdt($package->price_usd) }}</p>
+                    @if($errors->any() && old('funding_source', '') !== 'external')
+                        <div class="validation-message">{{ $errors->first() }}</div>
+                    @endif
                     @if(bccomp($spendAvailable, (string) $package->price_usd, 4) === -1)
                         <x-ui.alert type="warning">Insufficient available wallet balance. No reservation will be created.</x-ui.alert>
                         <button type="submit" disabled>Reserve and Submit for Approval</button>
                     @else
                         <button type="submit">Reserve and Submit for Approval</button>
                     @endif
-                    <p class="ds-package-note">The package price is reserved from the wallet until an administrator approves or rejects this purchase. Activation Wallet is not used.</p>
+                    <p class="ds-package-note">The package price is reserved from the wallet until an administrator approves or rejects this purchase. No external transaction reference is required. Activation Wallet is not used.</p>
                 </form>
             @else
                 <x-ui.alert type="warning">This package is not USDT-denominated. It cannot be purchased with wallet funds.</x-ui.alert>
@@ -113,22 +116,23 @@
                         <dd>{{ $settings->network }}</dd>
                     </div>
                 </dl>
-                <p>Send {{ $package->denomination === 'USDT' ? 'USDT' : ($settings->currency_label ?: 'the accepted token') }} only on the exact network shown here. This application does not verify the blockchain.</p>
-                <p>{{ $settings->instructions }}</p>
+                <p>Amount to send: {{ \App\Support\MoneyDisplay::format($package->price_usd, $package->denomination === 'USDT' ? 'USDT' : ($settings->currency_label ?: $package->denomination)) }}</p>
+                <p>Send that exact amount as {{ $package->denomination === 'USDT' ? 'USDT' : ($settings->currency_label ?: 'the accepted token') }} only on the exact network shown here. This application does not verify the blockchain.</p>
+                <p>{{ $settings->memberFacingInstructions() }}</p>
                 @if($settings->receiving_address)
                     <p class="ds-pay-address">{{ $settings->receiving_address }}</p>
                 @endif
                 @if($settings->qr_image_path)
                     <img class="ds-pay-qr" src="{{ route('member.payments.qr') }}" alt="Payment QR">
                 @endif
-                <form class="ds-pay-form" method="POST" action="{{ route('member.packages.purchase', $package) }}">
+                <form class="ds-pay-form" method="POST" action="{{ route('member.packages.purchase', $package) }}" data-funding="external">
                     @csrf
                     <input type="hidden" name="funding_source" value="external">
                     <input type="hidden" name="external_idempotency_key" value="{{ old('external_idempotency_key', $externalIdempotencyKey) }}">
                     <label>Transaction Reference
                         <input name="payment_reference" value="{{ old('payment_reference') }}" required maxlength="255" autocomplete="off" placeholder="Enter the transaction reference">
                     </label>
-                    @if($errors->any())
+                    @if($errors->any() && old('funding_source', 'external') === 'external')
                         <div class="validation-message">{{ $errors->first() }}</div>
                     @endif
                     <button type="submit">Submit for Verification</button>

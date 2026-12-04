@@ -33,20 +33,6 @@ class PackagePurchaseService
             ]);
         }
 
-        $existing = PackagePurchase::query()->where('idempotency_key', $key)->lockForUpdate()->first();
-        if ($existing) {
-            if ($existing->member_id !== $member->member_id
-                || (int) $existing->package_id !== (int) $package->id
-                || $existing->funding_source !== PackagePurchase::FUNDING_WORKING_WALLET
-                || ! in_array((string) $existing->funding_wallet, ['working', 'roi', 'combined', 'wallet'], true)) {
-                throw ValidationException::withMessages([
-                    'idempotency_key' => 'This submission was already used for a different purchase.',
-                ]);
-            }
-
-            return $existing;
-        }
-
         if (! $package->is_active) {
             throw ValidationException::withMessages([
                 'package' => 'This package is not available.',
@@ -74,15 +60,7 @@ class PackagePurchaseService
 
             $existing = PackagePurchase::query()->where('idempotency_key', $key)->lockForUpdate()->first();
             if ($existing) {
-                if ($existing->member_id !== $lockedMember->member_id
-                    || (int) $existing->package_id !== (int) $lockedPackage->id
-                    || $existing->funding_source !== PackagePurchase::FUNDING_WORKING_WALLET) {
-                    throw ValidationException::withMessages([
-                        'idempotency_key' => 'This submission was already used for a different purchase.',
-                    ]);
-                }
-
-                return $existing;
+                return $this->assertMatchingWalletPurchase($existing, $lockedMember, $lockedPackage);
             }
 
             $amount = bcadd((string) $lockedPackage->price_usd, '0', 4);
@@ -111,49 +89,78 @@ class PackagePurchaseService
 
             $reservationReference = $this->uniqueReservationCode();
             PackagePurchaseIdentity::assertMatches((int) $lockedPackage->id, (string) $lockedPackage->code);
-            $purchase = PackagePurchase::query()->create([
-                'reference' => $this->uniqueCode('PUR'),
-                'idempotency_key' => $key,
-                'member_id' => $lockedMember->member_id,
-                'package_id' => $lockedPackage->id,
-                'package_code' => $lockedPackage->code,
-                'package_name' => $lockedPackage->name,
-                'package_type' => $lockedPackage->package_type ?: Package::TYPE_TOUR,
-                'price_usd' => $amount,
-                'denomination' => 'USDT',
-                'tour_title' => $lockedPackage->tour_title,
-                'tour_details' => $lockedPackage->tour_details,
-                'duration' => $lockedPackage->duration,
-                'benefits' => $lockedPackage->benefits,
-                'description' => $lockedPackage->description,
-                'full_description' => $lockedPackage->full_description,
-                'destinations' => $lockedPackage->destinations,
-                'inclusions' => $lockedPackage->inclusions,
-                'exclusions' => $lockedPackage->exclusions,
-                'currency_label' => 'USDT',
-                'network' => 'Member Wallets',
-                'payment_reference' => $reservationReference,
-                'payment_method' => PackagePurchase::METHOD_WORKING_WALLET,
-                'funding_source' => PackagePurchase::FUNDING_WORKING_WALLET,
-                'funding_wallet' => $fundingWallet,
-                'status' => PackagePurchase::PENDING,
-                'submitted_at' => now(),
-            ]);
 
-            PackagePurchaseReservation::query()->create([
-                'package_purchase_id' => $purchase->id,
-                'member_id' => $lockedMember->member_id,
-                'wallet' => (isset($allocation['roi']) && ! isset($allocation['working'])) ? 'roi' : 'working',
-                'reserved_amount' => $amount,
-                'allocations' => $allocation,
-                'status' => PackagePurchaseReservation::ACTIVE,
-                'reservation_reference' => $reservationReference,
-                'idempotency_key' => $key,
-                'reserved_at' => now(),
-            ]);
+            try {
+                $purchase = PackagePurchase::query()->create([
+                    'reference' => $this->uniqueCode('PUR'),
+                    'idempotency_key' => $key,
+                    'member_id' => $lockedMember->member_id,
+                    'package_id' => $lockedPackage->id,
+                    'package_code' => $lockedPackage->code,
+                    'package_name' => $lockedPackage->name,
+                    'package_type' => $lockedPackage->package_type ?: Package::TYPE_TOUR,
+                    'price_usd' => $amount,
+                    'denomination' => 'USDT',
+                    'tour_title' => $lockedPackage->tour_title,
+                    'tour_details' => $lockedPackage->tour_details,
+                    'duration' => $lockedPackage->duration,
+                    'benefits' => $lockedPackage->benefits,
+                    'description' => $lockedPackage->description,
+                    'full_description' => $lockedPackage->full_description,
+                    'destinations' => $lockedPackage->destinations,
+                    'inclusions' => $lockedPackage->inclusions,
+                    'exclusions' => $lockedPackage->exclusions,
+                    'currency_label' => 'USDT',
+                    'network' => 'Member Wallets',
+                    'payment_reference' => $reservationReference,
+                    'payment_method' => PackagePurchase::METHOD_WORKING_WALLET,
+                    'funding_source' => PackagePurchase::FUNDING_WORKING_WALLET,
+                    'funding_wallet' => $fundingWallet,
+                    'status' => PackagePurchase::PENDING,
+                    'submitted_at' => now(),
+                ]);
+
+                PackagePurchaseReservation::query()->create([
+                    'package_purchase_id' => $purchase->id,
+                    'member_id' => $lockedMember->member_id,
+                    'wallet' => (isset($allocation['roi']) && ! isset($allocation['working'])) ? 'roi' : 'working',
+                    'reserved_amount' => $amount,
+                    'allocations' => $allocation,
+                    'status' => PackagePurchaseReservation::ACTIVE,
+                    'reservation_reference' => $reservationReference,
+                    'idempotency_key' => $key,
+                    'reserved_at' => now(),
+                ]);
+            } catch (UniqueConstraintViolationException) {
+                $existing = PackagePurchase::query()->where('idempotency_key', $key)->lockForUpdate()->first();
+                if ($existing) {
+                    return $this->assertMatchingWalletPurchase($existing, $lockedMember, $lockedPackage);
+                }
+
+                throw ValidationException::withMessages([
+                    'idempotency_key' => 'This submission could not be completed. Retry once with a new key.',
+                ]);
+            }
 
             return $purchase;
         });
+    }
+
+    private function assertMatchingWalletPurchase(
+        PackagePurchase $existing,
+        Member $member,
+        Package $package
+    ): PackagePurchase {
+        if ($existing->member_id !== $member->member_id
+            || (int) $existing->package_id !== (int) $package->id
+            || $existing->funding_source !== PackagePurchase::FUNDING_WORKING_WALLET
+            || ! in_array((string) $existing->funding_wallet, ['working', 'roi', 'combined', 'wallet'], true)) {
+            throw ValidationException::withMessages([
+                'idempotency_key' => 'This submission was already used for a different purchase.',
+            ]);
+        }
+
+        return $existing;
     }
 
     public function submit(Member $member, Package $package, string $paymentReference, string $idempotencyKey): PackagePurchase
@@ -228,6 +235,8 @@ class PackagePurchaseService
                 'currency_label' => $settings->currency_label,
                 'network' => $settings->network,
                 'payment_reference' => $reference,
+                'payment_method' => PackagePurchase::METHOD_USDT,
+                'funding_source' => PackagePurchase::FUNDING_EXTERNAL,
                 'status' => PackagePurchase::PENDING,
                 'submitted_at' => now(),
             ]);

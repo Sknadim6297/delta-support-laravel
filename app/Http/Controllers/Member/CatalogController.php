@@ -61,13 +61,12 @@ class CatalogController extends Controller
     public function purchase(Request $request, Package $package, PackagePurchaseService $purchases): RedirectResponse
     {
         $request->merge([
-            'funding_source' => in_array((string) $request->input('funding_source'), ['external', 'working_wallet'], true)
-                ? (string) $request->input('funding_source')
-                : 'external',
+            'funding_source' => $this->normalizeFundingSource($request->input('funding_source')),
         ]);
         $data = $request->validate([
             'funding_source' => ['sometimes', 'in:external,working_wallet'],
-            'funding_wallet' => ['exclude_if:funding_source,external', 'required_if:funding_source,working_wallet', 'in:working,roi,combined'],
+            // Allocation is computed server-side; "wallet" is the stored combined label.
+            'funding_wallet' => ['exclude_if:funding_source,external', 'nullable', 'in:working,roi,combined,wallet'],
             'payment_reference' => ['exclude_if:funding_source,working_wallet', 'required', 'string', 'max:255'],
             'external_idempotency_key' => ['exclude_if:funding_source,working_wallet', 'nullable', 'uuid'],
             'idempotency_key' => ['exclude_if:funding_source,working_wallet', 'nullable', 'uuid'],
@@ -88,10 +87,24 @@ class CatalogController extends Controller
             : $purchases->submit($this->member($request), $package, $data['payment_reference'], $externalKey);
 
         $message = $fundingSource === 'working_wallet'
-            ? 'Working + ROI wallet funds reserved. Purchase is pending administrator approval.'
+            ? 'Wallet funds reserved. Purchase is pending administrator approval.'
             : 'Payment submitted and waiting for verification.';
 
         return redirect()->route('member.payments.show', $purchase)->with('success', $message);
+    }
+
+    /**
+     * Form posts "wallet"; stored/service path uses working_wallet (Working + ROI).
+     */
+    private function normalizeFundingSource(mixed $raw): string
+    {
+        $value = strtolower(trim((string) $raw));
+
+        return match ($value) {
+            'working_wallet', 'wallet' => PackagePurchase::FUNDING_WORKING_WALLET,
+            'external' => PackagePurchase::FUNDING_EXTERNAL,
+            default => PackagePurchase::FUNDING_EXTERNAL,
+        };
     }
 
     public function mine(\App\Services\PackagePurchaseRoiEntitlementAudit $entitlementAudit): View
