@@ -13,6 +13,8 @@ use App\Services\PackageIncomeAccrual;
 use App\Services\ReferralLevelEligibility;
 use App\Services\Rewards\TeamBusinessCalculationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -48,6 +50,50 @@ class LevelUnlockAndBusinessVolumeFixTest extends TestCase
         $this->assertSame(1, $summary['registered_direct_count']);
         $this->assertSame(0, $summary['qualifying_direct_count']);
         $this->assertSame(0, $summary['unlocked_levels']);
+    }
+
+    public function test_member_registration_uses_selected_sponsor_for_business_and_unlock_hierarchy_without_join_credits(): void
+    {
+        Mail::fake();
+        $leader = $this->member('STREG001', 'ST666666');
+        $downline = $this->member('STREG002', $leader->member_id);
+
+        $this->withSession(['member_context_id' => $leader->member_id])
+            ->post(route('member.registration.store'), [
+                'member_name' => 'New Network Member',
+                'sponsor_id' => $downline->member_id,
+                'email' => 'network-member@example.test',
+                'mobile_no' => '9999999999',
+            ])
+            ->assertRedirect(route('member.registration'))
+            ->assertSessionHas('registration_receipt');
+
+        $newMember = Member::query()->where('email', 'network-member@example.test')->firstOrFail();
+        $this->assertSame($downline->member_id, $newMember->sponsor_id);
+        $this->assertSame($leader->member_id, $newMember->registered_by_member_id);
+        $this->assertSame(0, DB::table('roi_transactions')->count());
+        $this->assertSame(0, DB::table('wallet_ledger_entries')->count());
+        $this->assertSame(0, DB::table('level_commission_transactions')->count());
+        $this->assertSame(0, DB::table('invoices')->count());
+        $this->assertSame(0, DB::table('package_purchases')->count());
+
+        $memberPackage = $this->roiPackage('DST-NETWORK-REGISTRATION');
+        $this->purchase($newMember, $memberPackage, PackagePurchase::APPROVED, '100.0000');
+
+        $leaderUnlock = app(ReferralLevelEligibility::class)->forMember($leader->member_id);
+        $downlineUnlock = app(ReferralLevelEligibility::class)->forMember($downline->member_id);
+        $this->assertSame(0, $leaderUnlock['qualifying_direct_count']);
+        $this->assertSame(1, $downlineUnlock['qualifying_direct_count']);
+
+        $this->purchase($leader, $memberPackage, PackagePurchase::APPROVED, '40.0000');
+        $this->purchase($downline, $memberPackage, PackagePurchase::APPROVED, '60.0000');
+        $business = app(TeamBusinessCalculationService::class)
+            ->businessForMembers([$leader->member_id, $downline->member_id]);
+
+        $this->assertSame('60.0000', $business[$leader->member_id]['first_level_business']);
+        $this->assertSame('200.0000', $business[$leader->member_id]['total_team_business']);
+        $this->assertSame('100.0000', $business[$downline->member_id]['first_level_business']);
+        $this->assertSame('160.0000', $business[$downline->member_id]['total_team_business']);
     }
 
     public function test_direct_with_approved_roi_purchase_unlocks_legacy_four(): void

@@ -10,10 +10,10 @@ use App\Services\MemberRegistrationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use App\Services\MemberEmailAccountPolicy;
 use App\Services\MemberPhoneAccountPolicy;
-use Illuminate\Validation\Rule;
 use Illuminate\View\View;
 
 class NewMemberRegistrationController extends Controller
@@ -21,12 +21,20 @@ class NewMemberRegistrationController extends Controller
     public function create(Request $request): View
     {
         $member = $this->currentMember($request);
+        $requestedSponsorId = strtoupper(trim((string) $request->session()->getOldInput('sponsor_id', '')));
+        $selectedSponsor = app(MemberRegistrationService::class)
+            ->isAuthorizedNetworkSponsor($member->member_id, $requestedSponsorId)
+            ? Member::query()->where('member_id', $requestedSponsorId)->first()
+            : null;
+        $selectedSponsor ??= $member;
 
         return view('member.create-member.new-member-registration', [
             'member' => $member,
             'generated_member_id' => app(MemberRegistrationService::class)->previewMemberId(),
             'default_sponsor_id' => $member->member_id,
             'default_sponsor_name' => $member->member_name,
+            'selected_sponsor_id' => $selectedSponsor->member_id,
+            'selected_sponsor_name' => $selectedSponsor->member_name,
         ]);
     }
 
@@ -42,12 +50,70 @@ class NewMemberRegistrationController extends Controller
             ]);
         }
 
-        $sponsor = $sponsorId === $currentMember->member_id ? $currentMember : null;
+        $sponsor = app(MemberRegistrationService::class)
+            ->isAuthorizedNetworkSponsor($currentMember->member_id, $sponsorId)
+            ? Member::query()->where('member_id', $sponsorId)->first()
+            : null;
 
         return response()->json([
             'exists' => $sponsor !== null,
             'sponsor_name' => $sponsor?->member_name,
             'message' => $sponsor ? 'Sponsor ID is valid.' : 'Unauthorized sponsor ID.',
+        ]);
+    }
+
+    public function searchSponsors(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'q' => ['nullable', 'string', 'max:100'],
+            'page' => ['nullable', 'integer', 'min:1', 'max:10000'],
+        ]);
+        $member = $this->currentMember($request);
+        $queryText = trim((string) ($validated['q'] ?? ''));
+        $page = (int) ($validated['page'] ?? 1);
+        $pattern = '%'.$queryText.'%';
+        $countSql = <<<'SQL'
+WITH RECURSIVE authorized_members(member_id) AS (
+    SELECT member_id FROM members WHERE member_id = ?
+    UNION
+    SELECT children.member_id
+    FROM members AS children
+    INNER JOIN authorized_members AS ancestors ON children.sponsor_id = ancestors.member_id
+)
+SELECT COUNT(*) AS aggregate
+FROM members
+INNER JOIN authorized_members ON authorized_members.member_id = members.member_id
+WHERE members.member_id LIKE ? OR members.member_name LIKE ?
+SQL;
+        $pageSql = <<<'SQL'
+WITH RECURSIVE authorized_members(member_id) AS (
+    SELECT member_id FROM members WHERE member_id = ?
+    UNION
+    SELECT children.member_id
+    FROM members AS children
+    INNER JOIN authorized_members AS ancestors ON children.sponsor_id = ancestors.member_id
+)
+SELECT members.member_id, members.member_name
+FROM members
+INNER JOIN authorized_members ON authorized_members.member_id = members.member_id
+WHERE members.member_id LIKE ? OR members.member_name LIKE ?
+ORDER BY members.member_name, members.member_id
+LIMIT ? OFFSET ?
+SQL;
+        $total = (int) DB::selectOne($countSql, [$member->member_id, $pattern, $pattern])->aggregate;
+        $pageItems = DB::select($pageSql, [
+            $member->member_id,
+            $pattern,
+            $pattern,
+            20,
+            ($page - 1) * 20,
+        ]);
+
+        return response()->json([
+            'data' => $pageItems,
+            'current_page' => $page,
+            'last_page' => max(1, (int) ceil($total / 20)),
+            'total' => $total,
         ]);
     }
 
@@ -66,7 +132,7 @@ class NewMemberRegistrationController extends Controller
 
         $validator = Validator::make($request->all(), [
             'member_name' => Member::nameRules(),
-            'sponsor_id' => ['required', 'string', Rule::in([$currentMember->member_id])],
+            'sponsor_id' => ['required', 'string', 'exists:members,member_id'],
             'email' => ['required', 'email', app(MemberEmailAccountPolicy::class)->validationRule()],
             'mobile_no' => ['required', 'string', 'regex:/^[0-9+\-\s]+$/', 'min:10', 'max:15', app(MemberPhoneAccountPolicy::class)->validationRule()],
             'wallet_address' => ['nullable', 'string', 'max:255'],
@@ -81,7 +147,7 @@ class NewMemberRegistrationController extends Controller
 
         $validated = $validator->validated();
         $result = app(MemberRegistrationService::class)->register($validated, [
-            'locked_sponsor' => $currentMember,
+            'network_root' => $currentMember,
         ]);
         $member = $result['member'];
         $notice = app(MemberPasswordSetupMailer::class)->send($member);

@@ -59,6 +59,7 @@ class Member extends Model
         'rank_id',
         'sponsor_id',
         'sponsor_name',
+        'registered_by_member_id',
         'member_name',
         'wallet_address',
         'activation_wallet_amount',
@@ -99,6 +100,11 @@ class Member extends Model
     public function sponsor(): BelongsTo
     {
         return $this->belongsTo(Member::class, 'sponsor_id', 'member_id');
+    }
+
+    public function registeredByMember(): BelongsTo
+    {
+        return $this->belongsTo(Member::class, 'registered_by_member_id', 'member_id');
     }
 
     public function sponsoredMembers(): HasMany
@@ -178,15 +184,20 @@ class Member extends Model
     public static function authorizedMemberIds(string $rootMemberId): array
     {
         $authorizedIds = [$rootMemberId];
+        $authorized = [$rootMemberId => true];
         $pending = [$rootMemberId];
 
         while ($pending !== []) {
-            $children = self::query()
-                ->whereIn('sponsor_id', $pending)
-                ->pluck('member_id')
-                ->all();
-
-            $children = array_values(array_diff($children, $authorizedIds));
+            $children = [];
+            foreach (array_chunk($pending, 500) as $sponsorIds) {
+                foreach (self::query()->whereIn('sponsor_id', $sponsorIds)->pluck('member_id') as $memberId) {
+                    $memberId = (string) $memberId;
+                    if (! isset($authorized[$memberId])) {
+                        $authorized[$memberId] = true;
+                        $children[] = $memberId;
+                    }
+                }
+            }
 
             if ($children === []) {
                 break;

@@ -204,6 +204,7 @@ class SponsorRegistrationFlowTest extends TestCase
             ->assertSessionHas('success', 'No new member was created.');
         $this->assertSame($before, Member::query()->count());
         $this->assertSame($sponsor->member_id, $child->sponsor_id);
+        $this->assertSame($sponsor->member_id, $child->registered_by_member_id);
         $this->assertSame('inactive', $child->status);
         $this->assertNotSame($sponsor->member_id, $child->member_id);
 
@@ -294,13 +295,13 @@ class SponsorRegistrationFlowTest extends TestCase
         $this->assertSame(0, DB::table('roi_transactions')->count());
     }
 
-    public function test_registration_rejects_duplicate_mobile_after_three_uses_and_keeps_member_ids_unique(): void
+    public function test_registration_rejects_duplicate_mobile_after_five_uses_and_keeps_member_ids_unique(): void
     {
         $sponsor = $this->member('ST100010', 'Rahul Das', 'rahul@example.com', 'ST666666');
         $admin = User::factory()->create(['is_admin' => true]);
         $ids = [];
 
-        foreach (range(1, 3) as $index) {
+        foreach (range(1, 5) as $index) {
             $this->actingAs($admin)->post(route('admin.members.store'), [
                 'member_name' => 'Reuse Member',
                 'sponsor_id' => $sponsor->member_id,
@@ -312,16 +313,16 @@ class SponsorRegistrationFlowTest extends TestCase
             $ids[] = Member::where('email', 'reuse' . $index . '@example.com')->value('member_id');
         }
 
-        $this->assertCount(3, array_unique($ids));
+        $this->assertCount(5, array_unique($ids));
 
         $this->actingAs($admin)
             ->from(route('admin.members.registration'))
             ->post(route('admin.members.store'), [
                 'member_name' => 'Reuse Member',
                 'sponsor_id' => $sponsor->member_id,
-                'email' => 'reuse4@example.com',
+                'email' => 'reuse6@example.com',
                 'mobile_no' => '9000000000',
-                'pan_card_no' => 'ABCDE12340',
+                'pan_card_no' => 'ABCDE12346',
             ])
             ->assertRedirect(route('admin.members.registration'))
             ->assertSessionHasErrors(['mobile_no']);

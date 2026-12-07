@@ -3,7 +3,7 @@
 @section('page-title', 'Register New Member')
 
 @section('content')
-<x-members.shell kicker="My network" lead="You are the sponsor. The new account starts inactive. Registration does not purchase a package or create income.">
+<x-members.shell kicker="My network" lead="Choose yourself or a member in your downline as the new member's direct sponsor. Registration does not purchase a package or create income.">
     @if ($receipt = session('registration_receipt'))
         <x-members.panel title="Registration successful" subtitle="Share the Member ID. The password is not shown or emailed.">
             <dl class="ds-detail">
@@ -44,16 +44,24 @@
             </div>
         </x-members.panel>
 
-        <x-members.panel title="Sponsor information" subtitle="Your Member ID is locked as the sponsor.">
+        <x-members.panel title="Sponsor information" subtitle="Only you and members in your downline can be selected.">
             <div class="ds-mm-fields">
                 <div>
-                    <label for="sponsor_id">Sponsor ID <span aria-hidden="true">*</span></label>
-                    <input type="text" id="sponsor_id" name="sponsor_id" value="{{ $default_sponsor_id }}" readonly aria-readonly="true" required>
+                    <label for="sponsorSearch">Register Under / Select Sponsor</label>
+                    <input type="search" id="sponsorSearch" placeholder="Search by Member ID or name" autocomplete="off" aria-controls="sponsorSearchResults">
+                    <div id="sponsorSearchResults" class="ds-sponsor-search-results" role="listbox" aria-label="Authorized sponsors" hidden></div>
+                    <p class="ds-field-note" id="sponsorSearchStatus" aria-live="polite">Selected sponsor: {{ $selected_sponsor_id }} — {{ $selected_sponsor_name }}</p>
+                </div>
+            </div>
+            <div class="ds-mm-fields">
+                <div>
+                    <label for="sponsor_id">Selected Sponsor ID <span aria-hidden="true">*</span></label>
+                    <input type="text" id="sponsor_id" name="sponsor_id" value="{{ $selected_sponsor_id }}" readonly aria-readonly="true" required>
                     <div class="validation-message" data-error-for="sponsor_id" hidden>@error('sponsor_id'){{ $message }}@enderror</div>
                 </div>
                 <div>
-                    <label for="sponsor_name">Sponsor Name</label>
-                    <input type="text" id="sponsor_name" value="{{ $default_sponsor_name }}" readonly aria-readonly="true">
+                    <label for="sponsor_name">Selected Sponsor Name</label>
+                    <input type="text" id="sponsor_name" value="{{ $selected_sponsor_name }}" readonly aria-readonly="true">
                 </div>
             </div>
         </x-members.panel>
@@ -103,9 +111,13 @@
 </x-members.shell>
 
 <script>
-    const lockedSponsorId = @json($default_sponsor_id);
     const memberNameInput = document.querySelector('input[name="member_name"]');
     const sponsorIdInput = document.querySelector('input[name="sponsor_id"]');
+    const sponsorNameInput = document.getElementById('sponsor_name');
+    const sponsorSearchInput = document.getElementById('sponsorSearch');
+    const sponsorSearchResults = document.getElementById('sponsorSearchResults');
+    const sponsorSearchStatus = document.getElementById('sponsorSearchStatus');
+    const sponsorSearchUrl = @json(route('member.registration.sponsors'));
     const emailInput = document.querySelector('input[name="email"]');
     const mobileNoInput = document.querySelector('input[name="mobile_no"]');
     const passwordInput = document.getElementById('registrationPassword');
@@ -113,6 +125,8 @@
     const registrationForm = document.getElementById('memberRegistrationForm');
     const touchedFields = new Set();
     const memberNamePattern = /^[\p{L}\p{M}][\p{L}\p{M} .'\u2019-]*$/u;
+    let sponsorSearchTimer = null;
+    let sponsorSearchRequest = 0;
 
     function setError(fieldName, message = '') {
         const target = document.querySelector('[data-error-for="' + fieldName + '"]');
@@ -201,14 +215,103 @@
             return false;
         }
 
-        if (sponsorId !== String(lockedSponsorId).toUpperCase()) {
-            setError('sponsor_id', 'Unauthorized sponsor ID.');
-            return false;
-        }
-
         setError('sponsor_id', '');
         return true;
     }
+
+    function selectSponsor(sponsor) {
+        sponsorIdInput.value = sponsor.member_id;
+        sponsorNameInput.value = sponsor.member_name;
+        sponsorSearchStatus.textContent = 'Selected sponsor: ' + sponsor.member_id + ' — ' + sponsor.member_name;
+        sponsorSearchResults.hidden = true;
+        validateSponsorId();
+    }
+
+    function renderSponsorResults(data) {
+        sponsorSearchResults.replaceChildren();
+
+        if (data.data.length === 0) {
+            const empty = document.createElement('p');
+            empty.textContent = 'No authorized sponsors match that search.';
+            sponsorSearchResults.append(empty);
+        }
+
+        data.data.forEach(function (sponsor) {
+            const option = document.createElement('button');
+            option.type = 'button';
+            option.setAttribute('role', 'option');
+            option.textContent = sponsor.member_id + ' — ' + sponsor.member_name;
+            option.addEventListener('click', function () {
+                selectSponsor(sponsor);
+            });
+            sponsorSearchResults.append(option);
+        });
+
+        if (data.current_page > 1 || data.current_page < data.last_page) {
+            const pagination = document.createElement('div');
+            if (data.current_page > 1) {
+                const previous = document.createElement('button');
+                previous.type = 'button';
+                previous.textContent = 'Previous';
+                previous.addEventListener('click', function () {
+                    searchSponsors(data.current_page - 1);
+                });
+                pagination.append(previous);
+            }
+            if (data.current_page < data.last_page) {
+                const next = document.createElement('button');
+                next.type = 'button';
+                next.textContent = 'Next';
+                next.addEventListener('click', function () {
+                    searchSponsors(data.current_page + 1);
+                });
+                pagination.append(next);
+            }
+            sponsorSearchResults.append(pagination);
+        }
+
+        sponsorSearchResults.hidden = false;
+        sponsorSearchStatus.textContent = data.total + ' authorized sponsor' + (data.total === 1 ? '' : 's') + ' found.';
+    }
+
+    async function searchSponsors(page = 1) {
+        const requestId = ++sponsorSearchRequest;
+        const parameters = new URLSearchParams({
+            q: (sponsorSearchInput.value || '').trim(),
+            page: String(page)
+        });
+
+        try {
+            const response = await fetch(sponsorSearchUrl + '?' + parameters.toString(), {
+                headers: { 'Accept': 'application/json' }
+            });
+            if (!response.ok) {
+                throw new Error('Sponsor search request failed.');
+            }
+            const data = await response.json();
+            if (requestId === sponsorSearchRequest) {
+                renderSponsorResults(data);
+            }
+        } catch (error) {
+            if (requestId === sponsorSearchRequest) {
+                sponsorSearchResults.replaceChildren();
+                sponsorSearchResults.hidden = false;
+                sponsorSearchStatus.textContent = 'Unable to load authorized sponsors. Please try again.';
+            }
+        }
+    }
+
+    sponsorSearchInput?.addEventListener('input', function () {
+        clearTimeout(sponsorSearchTimer);
+        sponsorSearchTimer = setTimeout(function () {
+            searchSponsors(1);
+        }, 250);
+    });
+    sponsorSearchInput?.addEventListener('focus', function () {
+        if (sponsorSearchResults.hidden) {
+            searchSponsors(1);
+        }
+    });
 
     function validatePassword(force = false) {
         const password = passwordInput?.value || '';

@@ -22,18 +22,21 @@ class MemberRegistrationService
 
     /**
      * @param  array<string, mixed>  $input
-     * @param  array{allow_admin_sponsor?: bool, blank_sponsor_uses_admin?: bool, locked_sponsor?: ?Member, generate_password?: bool}  $options
+     * @param  array{allow_admin_sponsor?: bool, blank_sponsor_uses_admin?: bool, locked_sponsor?: ?Member, network_root?: ?Member, generate_password?: bool}  $options
      * @return array{member: Member, temporary_password: ?string}
      */
     public function register(array $input, array $options = []): array
     {
         $mobile = trim((string) ($input['mobile_no'] ?? ''));
-        $sponsor = $this->sponsor($input, $options);
+        $networkRoot = $options['network_root'] ?? null;
+        $sponsor = $networkRoot instanceof Member ? ['id' => '', 'name' => ''] : $this->sponsor($input, $options);
         $temporaryPassword = ($options['generate_password'] ?? false) ? Str::random(12) : null;
         $password = $temporaryPassword ?? (filled($input['password'] ?? null) ? (string) $input['password'] : null);
 
         $member = $this->createMember([
-            'sponsor_id' => $sponsor['id'],
+            'sponsor_id' => $networkRoot instanceof Member
+                ? strtoupper(trim((string) ($input['sponsor_id'] ?? '')))
+                : $sponsor['id'],
             'sponsor_name' => $sponsor['name'],
             'member_name' => trim((string) $input['member_name']),
             'email' => trim((string) $input['email']),
@@ -42,7 +45,8 @@ class MemberRegistrationService
             'wallet_address' => filled($input['wallet_address'] ?? null) ? trim((string) $input['wallet_address']) : null,
             'password' => $password === null ? null : Hash::make($password),
             'status' => 'inactive',
-        ]);
+            'registered_by_member_id' => $networkRoot?->member_id,
+        ], $networkRoot);
 
         return [
             'member' => $member,
@@ -113,11 +117,18 @@ class MemberRegistrationService
     /**
      * @param  array<string, mixed>  $attributes
      */
-    private function createMember(array $attributes): Member
+    private function createMember(array $attributes, ?Member $networkRoot = null): Member
     {
         for ($attempt = 0; $attempt < 5; $attempt++) {
             try {
-                return DB::transaction(function () use ($attributes): Member {
+                return DB::transaction(function () use ($attributes, $networkRoot): Member {
+                    if ($networkRoot instanceof Member) {
+                        $sponsor = $this->networkSponsor($networkRoot->member_id, (string) ($attributes['sponsor_id'] ?? ''));
+                        $attributes['sponsor_id'] = $sponsor->member_id;
+                        $attributes['sponsor_name'] = $sponsor->member_name;
+                        $attributes['registered_by_member_id'] = $networkRoot->member_id;
+                    }
+
                     $emailPolicy = $this->emailPolicy ?? new MemberEmailAccountPolicy;
                     $phonePolicy = $this->phonePolicy ?? new MemberPhoneAccountPolicy;
                     $attributes['email'] = $emailPolicy->normalize((string) $attributes['email']);
@@ -138,6 +149,79 @@ class MemberRegistrationService
         }
 
         throw new \RuntimeException('No available Member ID found.');
+    }
+
+    private function networkSponsor(string $networkRootId, string $requestedSponsorId): Member
+    {
+        $networkRootId = strtoupper(trim($networkRootId));
+        $requestedSponsorId = strtoupper(trim($requestedSponsorId));
+        $networkRoot = Member::query()
+            ->where('member_id', $networkRootId)
+            ->lockForUpdate()
+            ->first();
+
+        if ($networkRoot === null || $requestedSponsorId === '') {
+            throw ValidationException::withMessages([
+                'sponsor_id' => 'Unauthorized sponsor ID.',
+            ]);
+        }
+
+        $sponsor = Member::query()
+            ->where('member_id', $requestedSponsorId)
+            ->lockForUpdate()
+            ->first();
+
+        if ($sponsor === null || ! $this->networkChainReachesRoot($sponsor->member_id, $networkRootId)) {
+            throw ValidationException::withMessages([
+                'sponsor_id' => 'Unauthorized sponsor ID.',
+            ]);
+        }
+
+        return $sponsor;
+    }
+
+    public function isAuthorizedNetworkSponsor(string $networkRootId, string $sponsorId): bool
+    {
+        $networkRootId = strtoupper(trim($networkRootId));
+        $sponsorId = strtoupper(trim($sponsorId));
+        $networkRootExists = Member::query()->where('member_id', $networkRootId)->exists();
+        $sponsorExists = Member::query()->where('member_id', $sponsorId)->exists();
+
+        return $networkRootExists
+            && $sponsorExists
+            && $this->networkChainReachesRoot($sponsorId, $networkRootId);
+    }
+
+    private function networkChainReachesRoot(string $memberId, string $networkRootId): bool
+    {
+        $adminRootId = ($this->sponsors ?? new SponsorChain)->rootId();
+        $cursor = strtoupper(trim($memberId));
+        $networkRootId = strtoupper(trim($networkRootId));
+        $seen = [];
+        $foundNetworkRoot = false;
+
+        while ($cursor !== $adminRootId) {
+            if (isset($seen[$cursor])) {
+                return false;
+            }
+            $seen[$cursor] = true;
+            if ($cursor === $networkRootId) {
+                $foundNetworkRoot = true;
+            }
+
+            $member = Member::query()
+                ->where('member_id', $cursor)
+                ->lockForUpdate()
+                ->first(['member_id', 'sponsor_id']);
+
+            if ($member === null || ! filled($member->sponsor_id)) {
+                return false;
+            }
+
+            $cursor = strtoupper(trim((string) $member->sponsor_id));
+        }
+
+        return $foundNetworkRoot;
     }
 
     private function nextMemberId(): string

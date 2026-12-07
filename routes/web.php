@@ -896,6 +896,9 @@
         Route::get('/member/registration/check-sponsor', [NewMemberRegistrationController::class, 'checkSponsor'])
             ->name('member.registration.check-sponsor');
 
+        Route::get('/member/registration/sponsors', [NewMemberRegistrationController::class, 'searchSponsors'])
+            ->name('member.registration.sponsors');
+
         Route::post('/member/registration', [NewMemberRegistrationController::class, 'store'])
             ->name('member.registration.store');
 
