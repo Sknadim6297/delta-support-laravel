@@ -22,6 +22,7 @@
         @include('layouts.panel.sidebar-member')
         <div class="pv-main">
             @include('layouts.panel.header', [
+                'pvAudience' => 'member',
                 'pvTitle' => trim($__env->yieldContent('page-title')) ?: 'Member',
                 'pvHome' => route('member.dashboard'),
                 'pvName' => isset($member) ? $member->member_name : 'Member',

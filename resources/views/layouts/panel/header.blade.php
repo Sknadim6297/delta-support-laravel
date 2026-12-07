@@ -1,7 +1,7 @@
 @php
     $initial = strtoupper(substr((string) ($pvName ?? 'U'), 0, 1));
 @endphp
-<header class="pv-header">
+<header class="pv-header{{ ($pvAudience ?? null) === 'member' ? ' pv-header-member' : '' }}">
     <div class="pv-header-start">
         <button type="button" class="pv-icon-btn" data-pv-sidebar-toggle aria-label="Toggle navigation" aria-expanded="false">
             <i class="ri-menu-line" aria-hidden="true"></i>
@@ -17,16 +17,12 @@
             <h1>{{ $pvTitle ?? 'Panel' }}</h1>
         </div>
     </div>
+    @if (($pvAudience ?? null) === 'member')
+        @include('layouts.panel.header-balance')
+    @endif
     <div class="pv-header-end">
-        @if (! empty($headerBalance) && isset($headerBalance['amount']))
-            <div
-                class="pv-balance"
-                title="{{ $headerBalance['hint'] ?? 'Withdrawable available balance' }}"
-                aria-label="{{ \App\Support\MoneyDisplay::dollar($headerBalance['amount']) }}"
-            >
-                <i class="ri-wallet-3-line" aria-hidden="true"></i>
-                <strong>{{ \App\Support\MoneyDisplay::dollar($headerBalance['amount']) }}</strong>
-            </div>
+        @if (($pvAudience ?? null) !== 'member')
+            @include('layouts.panel.header-balance')
         @endif
 
         <div class="pv-menu" data-pv-menu>

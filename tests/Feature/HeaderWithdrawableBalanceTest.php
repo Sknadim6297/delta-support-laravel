@@ -78,7 +78,16 @@ class HeaderWithdrawableBalanceTest extends TestCase
             ->get(route('member.dashboard'))
             ->assertOk()
             ->assertSeeText('$23.00')
+            ->assertSee('pv-header-member', false)
+            ->assertSee('class="pv-balance"', false)
+            ->assertSee('Wallet Balance', false)
             ->assertSee('ri-wallet-3-line', false)
             ->assertDontSeeText('Total Balance');
+
+        $this->withSession(['member_context_id' => $member->member_id])
+            ->get(route('member.profile'))
+            ->assertOk()
+            ->assertSeeText('$23.00')
+            ->assertSee('pv-header-member', false);
     }
 }

@@ -188,6 +188,8 @@
     align-items: center;
     gap: 6px;
     min-height: 36px;
+    min-width: 0;
+    max-width: min(45vw, 380px);
     padding: 0 10px;
     border: 1px solid var(--pv-border);
     border-radius: var(--pv-radius-sm);
@@ -197,7 +199,21 @@
     font-weight: 600;
 }
 
+.pv-balance-label {
+    display: none;
+}
+
+.pv-balance strong {
+    min-width: 0;
+    max-width: 100%;
+    font-weight: 600;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
 .pv-balance i {
+    flex: none;
     color: var(--pv-accent);
 }
 

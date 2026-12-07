@@ -51,7 +51,7 @@
 }
 
 @media (max-width: 640px) {
-    .pv-balance {
+    .pv-header:not(.pv-header-member) .pv-balance {
         display: none;
     }
 
@@ -61,5 +61,42 @@
 
     .pv-header {
         padding-inline: 10px;
+    }
+
+    .pv-header-member {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            "start end"
+            "balance balance";
+        gap: 4px 8px;
+        padding-block: 8px;
+    }
+
+    .pv-header-member .pv-header-start {
+        grid-area: start;
+    }
+
+    .pv-header-member .pv-header-end {
+        grid-area: end;
+    }
+
+    .pv-header-member .pv-balance {
+        grid-area: balance;
+        display: flex;
+        width: 100%;
+        max-width: none;
+        min-height: 32px;
+        justify-content: space-between;
+        padding-block: 6px;
+    }
+
+    .pv-header-member .pv-balance-label {
+        display: inline-flex;
+        flex: none;
+    }
+
+    .pv-header-member .pv-balance strong {
+        text-align: right;
     }
 }
