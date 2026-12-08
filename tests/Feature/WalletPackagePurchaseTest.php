@@ -22,7 +22,10 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
 use App\Models\FinancialControl;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use PDOException;
 use Tests\TestCase;
 
 class WalletPackagePurchaseTest extends TestCase
@@ -146,6 +149,8 @@ class WalletPackagePurchaseTest extends TestCase
         $this->assertSame('60.0000', (string) $member->fresh()->working_wallet_amount);
         $this->assertSame('20.0000', app(WorkingWalletFunds::class)->available($member->fresh()));
         $this->assertSame(1, WalletLedgerEntry::query()->where('package_purchase_id', $first->id)->where('direction', WalletLedgerDirection::DEBIT)->count());
+        $ledgerKey = WalletLedgerEntry::query()->where('package_purchase_id', $first->id)->value('idempotency_key');
+        $this->assertGreaterThan(36, strlen((string) $ledgerKey));
 
         $this->assertSame(0, \App\Models\RoiTransaction::query()->count());
         $this->assertSame(0, \App\Models\PackageRoiAccrual::query()->count());
@@ -180,6 +185,69 @@ class WalletPackagePurchaseTest extends TestCase
             ->where('direction', WalletLedgerDirection::DEBIT)
             ->count());
         $this->assertSame(1, \App\Models\Invoice::query()->where('package_purchase_id', $purchase->id)->count());
+    }
+
+    public function test_admin_approval_redacts_database_errors_and_rolls_back(): void
+    {
+        $member = $this->member('100.0000');
+        $package = $this->package('WALLET-DB-ERROR', 'USDT', '30.0000');
+        $admin = User::factory()->create(['is_admin' => true]);
+        $purchase = app(PackagePurchaseService::class)->submitWallet($member, $package, (string) Str::uuid());
+
+        config(['app.debug' => false]);
+        WalletLedgerEntry::creating(function (): void {
+            throw new QueryException(
+                'mariadb',
+                'insert into wallet_ledger_entries (idempotency_key) values (?)',
+                ['sensitive-ledger-value'],
+                new PDOException('SQLSTATE[22001]: Data too long for wallet_ledger_entries.idempotency_key')
+            );
+        });
+
+        $response = $this->actingAs($admin)
+            ->from(route('admin.payments.show', $purchase))
+            ->post(route('admin.payments.approve', $purchase));
+
+        $response->assertRedirect(route('admin.payments.show', $purchase))
+            ->assertSessionHasErrors([
+                'purchase' => 'Payment approval could not be completed. Please try again or contact support.',
+            ]);
+        $this->assertStringNotContainsString('SQLSTATE', (string) session('errors')->first('purchase'));
+        $this->assertSame(PackagePurchase::PENDING, $purchase->fresh()->status);
+        $this->assertSame(PackagePurchaseReservation::ACTIVE, $purchase->walletReservation->fresh()->status);
+        $this->assertSame('100.0000', (string) $member->fresh()->working_wallet_amount);
+        $this->assertSame(0, WalletLedgerEntry::query()->count());
+        $this->assertSame(0, \App\Models\Invoice::query()->count());
+    }
+
+    public function test_wallet_ledger_idempotency_column_length_and_unique_index_are_preserved(): void
+    {
+        $indexes = collect(Schema::getIndexes('wallet_ledger_entries'));
+
+        if (DB::connection()->getDriverName() === 'mariadb') {
+            $column = DB::selectOne(
+                'SELECT CHARACTER_MAXIMUM_LENGTH AS length FROM INFORMATION_SCHEMA.COLUMNS
+                WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_NAME = ?',
+                [DB::connection()->getDatabaseName(), 'wallet_ledger_entries', 'idempotency_key']
+            );
+            $this->assertSame(128, (int) $column->length);
+        }
+
+        $this->assertTrue($indexes->contains(
+            fn (array $index): bool => (bool) ($index['unique'] ?? false)
+                && array_map('strtolower', $index['columns'] ?? []) === ['idempotency_key']
+        ));
+    }
+
+    public function test_mariadb_session_uses_strict_mode(): void
+    {
+        if (DB::connection()->getDriverName() !== 'mariadb') {
+            $this->markTestSkipped('MariaDB strict-mode assertion only runs on MariaDB.');
+        }
+
+        $mode = strtoupper((string) DB::selectOne('SELECT @@SESSION.sql_mode AS sql_mode')->sql_mode);
+
+        $this->assertMatchesRegularExpression('/STRICT_(TRANS_TABLES|ALL_TABLES)/', $mode);
     }
 
     public function test_rejection_releases_reservation_without_wallet_debit(): void

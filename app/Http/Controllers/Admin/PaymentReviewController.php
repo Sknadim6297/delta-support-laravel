@@ -7,6 +7,7 @@ use App\Models\PackagePurchase;
 use App\Models\PaymentSetting;
 use App\Models\User;
 use App\Services\PackagePurchaseService;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -142,7 +143,15 @@ class PaymentReviewController extends Controller
 
     public function approve(Request $request, PackagePurchase $purchase, PackagePurchaseService $purchases): RedirectResponse
     {
-        $invoice = $purchases->approve($purchase, $request->user());
+        try {
+            $invoice = $purchases->approve($purchase, $request->user());
+        } catch (QueryException $exception) {
+            report($exception);
+
+            return back()->withErrors([
+                'purchase' => 'Payment approval could not be completed. Please try again or contact support.',
+            ]);
+        }
 
         return redirect()->route('admin.invoices.show', $invoice)->with('success', 'Payment approved and invoice ' . $invoice->invoice_number . ' created.');
     }
