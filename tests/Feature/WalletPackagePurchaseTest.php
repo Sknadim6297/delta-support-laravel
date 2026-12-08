@@ -34,7 +34,7 @@ class WalletPackagePurchaseTest extends TestCase
         parent::setUp();
         config([
             'deltasupport.wallet_package_purchase.enabled' => true,
-            'deltasupport.wallet_ledger.enabled' => true,
+            'deltasupport.wallet_ledger.enabled' => false,
         ]);
     }
 
@@ -150,6 +150,36 @@ class WalletPackagePurchaseTest extends TestCase
         $this->assertSame(0, \App\Models\RoiTransaction::query()->count());
         $this->assertSame(0, \App\Models\PackageRoiAccrual::query()->count());
         $this->assertSame(0, \App\Models\PackageLevelAccrual::query()->count());
+    }
+
+    public function test_admin_approval_settles_legacy_reservation_while_global_ledger_is_disabled(): void
+    {
+        $member = $this->member('100.0000');
+        $package = $this->package('WALLET-LEGACY', 'USDT', '40.0000');
+        $admin = User::factory()->create(['is_admin' => true]);
+        $purchase = app(PackagePurchaseService::class)->submitWallet($member, $package, (string) Str::uuid());
+
+        DB::table('package_purchase_reservations')
+            ->where('package_purchase_id', $purchase->id)
+            ->update(['allocations' => null]);
+
+        $this->assertFalse((bool) config('deltasupport.wallet_ledger.enabled'));
+
+        $this->actingAs($admin)
+            ->post(route('admin.payments.approve', $purchase))
+            ->assertRedirect();
+        $this->actingAs($admin)
+            ->post(route('admin.payments.approve', $purchase))
+            ->assertRedirect();
+
+        $this->assertSame(PackagePurchase::APPROVED, $purchase->fresh()->status);
+        $this->assertSame(PackagePurchaseReservation::SETTLED, $purchase->walletReservation->fresh()->status);
+        $this->assertSame('60.0000', (string) $member->fresh()->working_wallet_amount);
+        $this->assertSame(1, WalletLedgerEntry::query()
+            ->where('package_purchase_id', $purchase->id)
+            ->where('direction', WalletLedgerDirection::DEBIT)
+            ->count());
+        $this->assertSame(1, \App\Models\Invoice::query()->where('package_purchase_id', $purchase->id)->count());
     }
 
     public function test_rejection_releases_reservation_without_wallet_debit(): void

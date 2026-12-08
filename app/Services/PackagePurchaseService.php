@@ -712,9 +712,6 @@ class PackagePurchaseService
         if (! (bool) config('deltasupport.wallet_package_purchase.enabled', false)) {
             throw new \RuntimeException('Wallet-funded package purchase posting is disabled.');
         }
-        if (! (bool) config('deltasupport.wallet_ledger.enabled', false)) {
-            throw new \RuntimeException('Wallet ledger posting is disabled.');
-        }
         if (app(FinancialControls::class)->emergencyStopped()) {
             throw new \RuntimeException('Wallet-funded package purchases are paused by the financial emergency stop.');
         }

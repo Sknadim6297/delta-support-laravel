@@ -28,7 +28,7 @@ class WalletFundedPackagePurchaseFormTest extends TestCase
         parent::setUp();
         config([
             'deltasupport.wallet_package_purchase.enabled' => true,
-            'deltasupport.wallet_ledger.enabled' => true,
+            'deltasupport.wallet_ledger.enabled' => false,
         ]);
     }
 
